@@ -1217,8 +1217,6 @@ class GlitchVpnCore {
     String fingerprint = '', // one of [fingerprintsFor]; empty keeps link's
     // External-IP resolution through the tunnel → [onExternalIpChanged].
     bool resolveExternalIp = true,
-    String ipv4EchoUrl = '', // empty → core default (api.ipify.org)
-    String ipv6EchoUrl = '', // empty → core default (api6.ipify.org)
   }) async {
     await _withTransitionLock(() async {
       await awaitStopReported();
@@ -1318,8 +1316,6 @@ class GlitchVpnCore {
             xudpConcurrency: xudpConcurrency,
             fingerprint: fingerprint,
             resolveExternalIp: resolveExternalIp,
-            ipv4EchoUrl: ipv4EchoUrl,
-            ipv6EchoUrl: ipv6EchoUrl,
           );
           break;
         case VpnEngine.mihomo:
@@ -1343,8 +1339,6 @@ class GlitchVpnCore {
             livenessIntervalSec: livenessIntervalSec,
             fingerprint: fingerprint,
             resolveExternalIp: resolveExternalIp,
-            ipv4EchoUrl: ipv4EchoUrl,
-            ipv6EchoUrl: ipv6EchoUrl,
           );
           break;
       }
@@ -1437,12 +1431,8 @@ class GlitchVpnCore {
   static void _applyIpResolveOpts(
     Map<String, String> opts, {
     required bool resolveExternalIp,
-    required String ipv4EchoUrl,
-    required String ipv6EchoUrl,
   }) {
     if (!resolveExternalIp) opts['resolveExternalIp'] = '0';
-    if (ipv4EchoUrl.trim().isNotEmpty) opts['ipv4EchoUrl'] = ipv4EchoUrl.trim();
-    if (ipv6EchoUrl.trim().isNotEmpty) opts['ipv6EchoUrl'] = ipv6EchoUrl.trim();
   }
 
   Future<void> _connectXrayCore(
@@ -1468,8 +1458,6 @@ class GlitchVpnCore {
     int? xudpConcurrency,
     String fingerprint = '',
     bool resolveExternalIp = true,
-    String ipv4EchoUrl = '',
-    String ipv6EchoUrl = '',
   }) async {
     await initialize();
     // Proxy mode exposes a loopback SOCKS - no TUN, so no admin/prepareTunnel.
@@ -1535,12 +1523,7 @@ class GlitchVpnCore {
     if (muxConcurrency != null) opts['muxConcurrency'] = '$muxConcurrency';
     if (xudpConcurrency != null) opts['xudpConcurrency'] = '$xudpConcurrency';
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
-    _applyIpResolveOpts(
-      opts,
-      resolveExternalIp: resolveExternalIp,
-      ipv4EchoUrl: ipv4EchoUrl,
-      ipv6EchoUrl: ipv6EchoUrl,
-    );
+    _applyIpResolveOpts(opts, resolveExternalIp: resolveExternalIp);
 
     final res = await _awaitWithErrorStatus(
       'EngineStart',
@@ -1588,8 +1571,6 @@ class GlitchVpnCore {
     int? livenessIntervalSec,
     String fingerprint = '',
     bool resolveExternalIp = true,
-    String ipv4EchoUrl = '',
-    String ipv6EchoUrl = '',
   }) async {
     await initialize();
     // Proxy mode exposes a loopback mixed inbound - no TUN, so no admin/prepareTunnel.
@@ -1643,12 +1624,7 @@ class GlitchVpnCore {
       opts['livenessIntervalSec'] = '$livenessIntervalSec';
     }
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
-    _applyIpResolveOpts(
-      opts,
-      resolveExternalIp: resolveExternalIp,
-      ipv4EchoUrl: ipv4EchoUrl,
-      ipv6EchoUrl: ipv6EchoUrl,
-    );
+    _applyIpResolveOpts(opts, resolveExternalIp: resolveExternalIp);
 
     final res = await _awaitWithErrorStatus(
       'EngineStart',
