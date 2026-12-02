@@ -1,12 +1,12 @@
 name: glitch_vpn_core
 description: "Flutter FFI plugin for the libglitchcore VPN core: Xray (VLESS/VMess/Trojan/Shadowsocks) and mihomo (Hysteria2/TUIC/AnyTLS/WireGuard/AmneziaWG) engines behind one Dart API."
-version: 0.2.38
+version: 0.2.39
 homepage: https://github.com/glitch-vpn/glitch_vpn_core_plugin
 
 # Pinned core release for android/build.gradle and windows/CMakeLists.txt.
 # libglitchcore_sha256 is optional (release zip); when set, downloads are verified.
-libglitchcore_version: v0.2.35
-libglitchcore_sha256: 14ccf3edde2d3271eec3c5d0bf89048b7c8cb6ab3aeddf0d067f01e034d845aa
+libglitchcore_version: v0.2.36
+libglitchcore_sha256: 63bb035ff9b962cf3b10106a324b30b8f93ed1b667b0d597647e56272a0b905c
 
 environment:
   sdk: ^3.8.1
