@@ -36,6 +36,14 @@ await GlitchVpnCore.instance.connect(
 );
 ```
 
+`connect` also takes the liveness timings, each a nullable int of seconds where
+null keeps the core's default and an out-of-range value is ignored by the core:
+`livenessIntervalSec` (idle probe period, 10..300, 30), `livenessProbeTimeoutSec`
+(2..30, 8), `livenessQuickIntervalSec` (retry after a failed probe, and spacing
+while down, 1..30, 2), `livenessSilenceSec` (sent but nothing back, 1..30, 3) and
+`livenessStallSec` (wait before a second probe beside a stalled one, 1..30, 3).
+The core decides by the tunnel's own traffic and probes only in silence.
+
 Ordered routing tiers that can send a site to a named server, a balanced group or a
 chain of hops, fake-ip DNS, split tunneling, balancer pools, a loopback
 proxy mode that needs no admin rights, and session restore when the app

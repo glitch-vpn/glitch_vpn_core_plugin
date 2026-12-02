@@ -7,6 +7,39 @@ import 'package:glitch_vpn_core/glitch_vpn_core.dart';
 import 'package:glitch_vpn_core/vpn_conn_channel.dart';
 
 void main() {
+  group('GlitchVpnCore.applyLivenessOpts', () {
+    test('sends nothing for nulls, so the core keeps its defaults', () {
+      final opts = <String, String>{};
+      GlitchVpnCore.applyLivenessOpts(opts);
+      expect(opts, isEmpty);
+    });
+
+    test('sends each value under its own key, unclamped', () {
+      final opts = <String, String>{};
+      GlitchVpnCore.applyLivenessOpts(
+        opts,
+        intervalSec: 45,
+        probeTimeoutSec: 1,
+        quickIntervalSec: 500,
+        silenceSec: 4,
+        stallSec: 5,
+      );
+      expect(opts, {
+        'livenessIntervalSec': '45',
+        'livenessProbeTimeoutSec': '1',
+        'livenessQuickIntervalSec': '500',
+        'livenessSilenceSec': '4',
+        'livenessStallSec': '5',
+      });
+    });
+
+    test('sends only the ones given', () {
+      final opts = <String, String>{};
+      GlitchVpnCore.applyLivenessOpts(opts, stallSec: 6);
+      expect(opts, {'livenessStallSec': '6'});
+    });
+  });
+
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('VpnRouting.toOpts', () {

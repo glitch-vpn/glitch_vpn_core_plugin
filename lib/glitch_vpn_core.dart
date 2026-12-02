@@ -1210,7 +1210,21 @@ class GlitchVpnCore {
     // Off kills domain routing in normal DNS mode; fake-ip→domain stays on.
     bool sniffing = true,
     String probeUrl = '', // empty → engine default
-    int? livenessIntervalSec, // 10..300, default 20
+    // Liveness timings. The core judges the link by the tunnel's own traffic
+    // and probes only in silence. Null sends nothing and the core's default
+    // stands; a value outside its range is ignored by the core, not clamped here.
+    //  livenessIntervalSec: idle tunnel probe period, 10..300, default 30
+    //  livenessProbeTimeoutSec: one probe's timeout, 2..30, default 8
+    //  livenessQuickIntervalSec: retry after a failed probe and probe spacing
+    //    while down, 1..30, default 2
+    //  livenessSilenceSec: window of sent-but-nothing-back, 1..30, default 3
+    //  livenessStallSec: wait before a second probe starts beside a stalled
+    //    one, 1..30, default 3
+    int? livenessIntervalSec,
+    int? livenessProbeTimeoutSec,
+    int? livenessQuickIntervalSec,
+    int? livenessSilenceSec,
+    int? livenessStallSec,
     // xray only: null/0 off; >0 TCP mux N; <0 mux-capable, TCP off. Vision always off.
     int? muxConcurrency,
     int? xudpConcurrency,
@@ -1312,6 +1326,10 @@ class GlitchVpnCore {
             sniffing: sniffing,
             probeUrl: probeUrl,
             livenessIntervalSec: livenessIntervalSec,
+            livenessProbeTimeoutSec: livenessProbeTimeoutSec,
+            livenessQuickIntervalSec: livenessQuickIntervalSec,
+            livenessSilenceSec: livenessSilenceSec,
+            livenessStallSec: livenessStallSec,
             muxConcurrency: muxConcurrency,
             xudpConcurrency: xudpConcurrency,
             fingerprint: fingerprint,
@@ -1337,6 +1355,10 @@ class GlitchVpnCore {
             sniffing: sniffing,
             probeUrl: probeUrl,
             livenessIntervalSec: livenessIntervalSec,
+            livenessProbeTimeoutSec: livenessProbeTimeoutSec,
+            livenessQuickIntervalSec: livenessQuickIntervalSec,
+            livenessSilenceSec: livenessSilenceSec,
+            livenessStallSec: livenessStallSec,
             fingerprint: fingerprint,
             resolveExternalIp: resolveExternalIp,
           );
@@ -1428,6 +1450,27 @@ class GlitchVpnCore {
       ? RegExp(r'^([A-Za-z]:[\\/]|\\\\)').hasMatch(p)
       : p.startsWith('/');
 
+  /// Sets the core's liveness opts for the values given; null sets nothing.
+  @visibleForTesting
+  static void applyLivenessOpts(
+    Map<String, String> opts, {
+    int? intervalSec,
+    int? probeTimeoutSec,
+    int? quickIntervalSec,
+    int? silenceSec,
+    int? stallSec,
+  }) {
+    if (intervalSec != null) opts['livenessIntervalSec'] = '$intervalSec';
+    if (probeTimeoutSec != null) {
+      opts['livenessProbeTimeoutSec'] = '$probeTimeoutSec';
+    }
+    if (quickIntervalSec != null) {
+      opts['livenessQuickIntervalSec'] = '$quickIntervalSec';
+    }
+    if (silenceSec != null) opts['livenessSilenceSec'] = '$silenceSec';
+    if (stallSec != null) opts['livenessStallSec'] = '$stallSec';
+  }
+
   static void _applyIpResolveOpts(
     Map<String, String> opts, {
     required bool resolveExternalIp,
@@ -1454,6 +1497,10 @@ class GlitchVpnCore {
     bool sniffing = true,
     String probeUrl = '',
     int? livenessIntervalSec,
+    int? livenessProbeTimeoutSec,
+    int? livenessQuickIntervalSec,
+    int? livenessSilenceSec,
+    int? livenessStallSec,
     int? muxConcurrency,
     int? xudpConcurrency,
     String fingerprint = '',
@@ -1517,9 +1564,14 @@ class GlitchVpnCore {
     }
     if (!sniffing) opts['sniffing'] = '0';
     if (probeUrl.trim().isNotEmpty) opts['probeUrl'] = probeUrl.trim();
-    if (livenessIntervalSec != null) {
-      opts['livenessIntervalSec'] = '$livenessIntervalSec';
-    }
+    applyLivenessOpts(
+      opts,
+      intervalSec: livenessIntervalSec,
+      probeTimeoutSec: livenessProbeTimeoutSec,
+      quickIntervalSec: livenessQuickIntervalSec,
+      silenceSec: livenessSilenceSec,
+      stallSec: livenessStallSec,
+    );
     if (muxConcurrency != null) opts['muxConcurrency'] = '$muxConcurrency';
     if (xudpConcurrency != null) opts['xudpConcurrency'] = '$xudpConcurrency';
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
@@ -1569,6 +1621,10 @@ class GlitchVpnCore {
     bool sniffing = true,
     String probeUrl = '',
     int? livenessIntervalSec,
+    int? livenessProbeTimeoutSec,
+    int? livenessQuickIntervalSec,
+    int? livenessSilenceSec,
+    int? livenessStallSec,
     String fingerprint = '',
     bool resolveExternalIp = true,
   }) async {
@@ -1620,9 +1676,14 @@ class GlitchVpnCore {
     }
     if (!sniffing) opts['sniffing'] = '0';
     if (probeUrl.trim().isNotEmpty) opts['probeUrl'] = probeUrl.trim();
-    if (livenessIntervalSec != null) {
-      opts['livenessIntervalSec'] = '$livenessIntervalSec';
-    }
+    applyLivenessOpts(
+      opts,
+      intervalSec: livenessIntervalSec,
+      probeTimeoutSec: livenessProbeTimeoutSec,
+      quickIntervalSec: livenessQuickIntervalSec,
+      silenceSec: livenessSilenceSec,
+      stallSec: livenessStallSec,
+    );
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
     _applyIpResolveOpts(opts, resolveExternalIp: resolveExternalIp);
 
