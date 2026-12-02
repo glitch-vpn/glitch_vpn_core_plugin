@@ -900,7 +900,9 @@ class _CoreTestPageState extends State<CoreTestPage> {
             builder: (context, ip, _) {
               if (ip == null) return const SizedBox.shrink();
               final v4 = ip.ipv4 ?? '- (${ip.ipv4Error ?? '?'})';
-              final v6 = ip.ipv6 ?? '- (${ip.ipv6Error ?? '?'})';
+              final v6 =
+                  ip.ipv6 ??
+                  '- (${ip.ipv6Verdict == VpnIpv6Verdict.absent ? 'absent' : ip.ipv6Error ?? '?'})';
               return Text(
                 'IPv4 $v4\nIPv6 $v6',
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 12),

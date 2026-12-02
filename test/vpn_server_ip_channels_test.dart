@@ -95,6 +95,22 @@ void main() {
       }
     });
 
+    test('the IPv6 verdict is absent only when the core says absent', () {
+      VpnIpv6Verdict verdict(String field) =>
+          VpnExternalIp.tryParse('{"ipv4":"203.0.113.7"$field}')!.ipv6Verdict;
+      expect(verdict(',"ipv6Verdict":"absent"'), VpnIpv6Verdict.absent);
+      expect(verdict(',"ipv6Verdict":"unknown"'), VpnIpv6Verdict.unknown);
+      for (final other in ['Absent', 'absent ', '', 'carried', '1']) {
+        expect(
+          verdict(',"ipv6Verdict":${jsonEncode(other)}'),
+          VpnIpv6Verdict.unknown,
+          reason: other,
+        );
+      }
+      expect(verdict(',"ipv6Verdict":true'), VpnIpv6Verdict.unknown);
+      expect(verdict(''), VpnIpv6Verdict.unknown);
+    });
+
     test('garbage returns null', () {
       expect(VpnExternalIp.tryParse('nope'), isNull);
     });
