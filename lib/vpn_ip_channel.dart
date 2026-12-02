@@ -2,10 +2,23 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
+/// The core's judgement of whether the session's exit carries IPv6.
+enum VpnIpv6Verdict {
+  /// The exit is judged to have no IPv6: the core resets IPv6 flows through it.
+  absent,
+
+  /// Nothing is judged: the exit carries IPv6, the echo has not answered, or
+  /// the core sent no verdict.
+  unknown,
+}
+
 /// External addresses observed through the tunnel (IPEvent 303).
 ///
 /// A missing address always comes with its error: 'disabled' (IPv6 was turned
 /// off for the session), or the fetch failure text.
+///
+/// [ipv6Verdict] is [VpnIpv6Verdict.absent] only when the event says exactly
+/// "absent"; any other value, or none, is [VpnIpv6Verdict.unknown].
 ///
 /// A country is two upper-case ASCII letters, the echo host's country code for
 /// the address, and null when the host named none, the address came from a host
@@ -19,6 +32,7 @@ class VpnExternalIp {
   final String? ipv6Error;
   final String? ipv4Country;
   final String? ipv6Country;
+  final VpnIpv6Verdict ipv6Verdict;
   final DateTime at;
 
   const VpnExternalIp({
@@ -28,6 +42,7 @@ class VpnExternalIp {
     required this.ipv6Error,
     this.ipv4Country,
     this.ipv6Country,
+    this.ipv6Verdict = VpnIpv6Verdict.unknown,
     required this.at,
   });
 
@@ -54,6 +69,9 @@ class VpnExternalIp {
         ipv6Error: opt('ipv6Error'),
         ipv4Country: country('ipv4Country'),
         ipv6Country: country('ipv6Country'),
+        ipv6Verdict: m['ipv6Verdict'] == 'absent'
+            ? VpnIpv6Verdict.absent
+            : VpnIpv6Verdict.unknown,
         at: DateTime.now(),
       );
     } catch (_) {
