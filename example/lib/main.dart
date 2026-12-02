@@ -183,8 +183,6 @@ class _CoreTestPageState extends State<CoreTestPage> {
   final _probeUrlCtrl = TextEditingController();
   final _relayUrlCtrl = TextEditingController(text: 'http://api.ipify.org/');
   final _livenessCtrl = TextEditingController();
-  final _ipEchoV4Ctrl = TextEditingController();
-  final _ipEchoV6Ctrl = TextEditingController();
   final _muxCtrl = TextEditingController();
   final _xudpCtrl = TextEditingController();
   String _fingerprint = '';
@@ -466,8 +464,6 @@ class _CoreTestPageState extends State<CoreTestPage> {
             ? null
             : _proxyPassCtrl.text.trim(),
         resolveExternalIp: _resolveExternalIp,
-        ipv4EchoUrl: _ipEchoV4Ctrl.text.trim(),
-        ipv6EchoUrl: _ipEchoV6Ctrl.text.trim(),
       );
       await _refreshCapabilities();
     } on PlatformException catch (e) {
@@ -666,8 +662,6 @@ class _CoreTestPageState extends State<CoreTestPage> {
     _dnsDirectServersCtrl.dispose();
     _probeUrlCtrl.dispose();
     _livenessCtrl.dispose();
-    _ipEchoV4Ctrl.dispose();
-    _ipEchoV6Ctrl.dispose();
     _muxCtrl.dispose();
     _xudpCtrl.dispose();
     _proxyPortCtrl.dispose();
@@ -1742,32 +1736,6 @@ class _CoreTestPageState extends State<CoreTestPage> {
               ],
             ),
           ),
-          if (_resolveExternalIp)
-            Row(
-              children: [
-                Expanded(
-                  child: TextField(
-                    controller: _ipEchoV4Ctrl,
-                    decoration: const InputDecoration(
-                      labelText: 'IPv4 echo URL',
-                      hintText: 'https://api.ipify.org (default)',
-                      isDense: true,
-                    ),
-                  ),
-                ),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: TextField(
-                    controller: _ipEchoV6Ctrl,
-                    decoration: const InputDecoration(
-                      labelText: 'IPv6 echo URL',
-                      hintText: 'https://api6.ipify.org (default)',
-                      isDense: true,
-                    ),
-                  ),
-                ),
-              ],
-            ),
           if (_pingError != null)
             SelectableText(
               _pingError!,

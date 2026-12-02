@@ -6,11 +6,17 @@ import 'package:flutter/foundation.dart';
 ///
 /// A missing address always comes with its error: 'disabled' (IPv6 was turned
 /// off for the session), or the fetch failure text.
+///
+/// A country is two upper-case letters as the echo host names them for the
+/// address, and null when the host named none or the address came from a host
+/// that names none.
 class VpnExternalIp {
   final String? ipv4;
   final String? ipv6;
   final String? ipv4Error;
   final String? ipv6Error;
+  final String? ipv4Country;
+  final String? ipv6Country;
   final DateTime at;
 
   const VpnExternalIp({
@@ -18,6 +24,8 @@ class VpnExternalIp {
     required this.ipv6,
     required this.ipv4Error,
     required this.ipv6Error,
+    this.ipv4Country,
+    this.ipv6Country,
     required this.at,
   });
 
@@ -37,6 +45,8 @@ class VpnExternalIp {
         ipv6: opt('ipv6'),
         ipv4Error: opt('ipv4Error'),
         ipv6Error: opt('ipv6Error'),
+        ipv4Country: opt('ipv4Country'),
+        ipv6Country: opt('ipv6Country'),
         at: DateTime.now(),
       );
     } catch (_) {

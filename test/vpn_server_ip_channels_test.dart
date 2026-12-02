@@ -71,6 +71,20 @@ void main() {
       expect(ip.ipv6Error, 'disabled');
     });
 
+    test('a country per family', () {
+      final ip = VpnExternalIp.tryParse(
+        '{"ipv4":"203.0.113.7","ipv6":"2001:db8::1","ipv4Country":"DE"}',
+      )!;
+      expect(ip.ipv4Country, 'DE');
+      expect(ip.ipv6Country, isNull);
+    });
+
+    test('no country in an older core\'s event', () {
+      final ip = VpnExternalIp.tryParse('{"ipv4":"203.0.113.7"}')!;
+      expect(ip.ipv4Country, isNull);
+      expect(ip.ipv6Country, isNull);
+    });
+
     test('garbage returns null', () {
       expect(VpnExternalIp.tryParse('nope'), isNull);
     });
