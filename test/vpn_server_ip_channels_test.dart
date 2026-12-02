@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glitch_vpn_core/vpn_ip_channel.dart';
 import 'package:glitch_vpn_core/vpn_server_channel.dart';
@@ -83,6 +84,15 @@ void main() {
       final ip = VpnExternalIp.tryParse('{"ipv4":"203.0.113.7"}')!;
       expect(ip.ipv4Country, isNull);
       expect(ip.ipv6Country, isNull);
+    });
+
+    test('a value that is not a country code is no country', () {
+      for (final bad in ['de', 'DEU', 'D1', 'XX\n', '', 'T 1', '1', 'DE ']) {
+        final ip = VpnExternalIp.tryParse(
+          '{"ipv4":"203.0.113.7","ipv4Country":${jsonEncode(bad)}}',
+        )!;
+        expect(ip.ipv4Country, isNull, reason: bad);
+      }
     });
 
     test('garbage returns null', () {
