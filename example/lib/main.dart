@@ -110,12 +110,16 @@ const _notificationTextsDe = VpnNotificationTexts(
   ),
 );
 
-// Runs when Android starts the tunnel with no app session (always-on, or a
-// restart after the process died). An app connects to the user's last
-// selection here; the example keeps none, so it reconnects to its sample in
-// direct-all, which keeps the device online behind a placeholder server.
+// Runs when Android starts the tunnel with no app session (always-on, boot,
+// a replaced package, or a restart after the process died). An app connects
+// to the user's last selection here; the example keeps none, so it reconnects
+// to its sample in direct-all, which keeps the device online behind a
+// placeholder server.
+final exampleLastSystemStart = ValueNotifier<VpnSystemStart?>(null);
+
 @pragma('vm:entry-point')
 Future<void> exampleSystemStart(VpnSystemStart start) async {
+  exampleLastSystemStart.value = start;
   debugPrint('system start: ${start.name}');
   _configureCore();
   await GlitchVpnCore.instance.connect(
@@ -237,6 +241,9 @@ class _CoreTestPageState extends State<CoreTestPage> {
   }
 
   VpnAlwaysOn? _alwaysOn;
+  bool _startWithSystem = false;
+  bool? _vpnPermissionGranted;
+  VpnBatteryState? _batteryState;
   bool _inspector = false;
   String _logFilter = '';
   bool _fileLog = false;
@@ -323,7 +330,41 @@ class _CoreTestPageState extends State<CoreTestPage> {
     await GlitchVpnCore.requestNotificationPermission();
   }
 
+  Future<void> _refreshSystemStartReads() async {
+    final withSystem = await GlitchVpnCore.startWithSystem();
+    final permission = await GlitchVpnCore.vpnPermissionGranted();
+    final battery = await GlitchVpnCore.batteryState();
+    if (!mounted) return;
+    setState(() {
+      _startWithSystem = withSystem;
+      _vpnPermissionGranted = permission;
+      _batteryState = battery;
+    });
+  }
+
+  Future<void> _setStartWithSystem(bool on) async {
+    try {
+      await GlitchVpnCore.setStartWithSystem(on);
+    } on PlatformException catch (e) {
+      debugPrint('setStartWithSystem: ${e.code}');
+    }
+    if (!mounted) return;
+    await _refreshSystemStartReads();
+  }
+
+  String _permissionLine(bool? granted) {
+    switch (granted) {
+      case true:
+        return 'VPN consent: granted';
+      case false:
+        return 'VPN consent: not granted';
+      case null:
+        return 'VPN consent: unknown';
+    }
+  }
+
   Future<void> _refreshCapabilities() async {
+    await _refreshSystemStartReads();
     try {
       final caps = await GlitchVpnCore.getCapabilitiesJson();
       final active = GlitchVpnCore.activeEngine();
@@ -821,6 +862,27 @@ class _CoreTestPageState extends State<CoreTestPage> {
                         'lockdown: ${_alwaysOn!.lockdown ? 'on' : 'off'}',
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: const Text('Start with the system'),
+            value: _startWithSystem,
+            onChanged: _setStartWithSystem,
+          ),
+          Text(
+            _permissionLine(_vpnPermissionGranted),
+            style: const TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          Text(
+            'Battery: ${_batteryState?.name ?? 'unknown'}',
+            style: const TextStyle(fontSize: 12, color: Colors.grey),
+          ),
+          ValueListenableBuilder<VpnSystemStart?>(
+            valueListenable: exampleLastSystemStart,
+            builder: (context, start, _) => Text(
+              'Last system start: ${start?.name ?? 'none'}',
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ),
           if (Platform.isAndroid)
             TextButton(
               onPressed: _toggleNotificationLanguage,
