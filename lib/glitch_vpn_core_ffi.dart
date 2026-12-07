@@ -237,6 +237,11 @@ class GlitchVpnCoreFfi {
   static Future<String> measurePings(String requestJson) =>
       Isolate.run(() => _callJsonExportSync('MeasurePings', requestJson, '[]'));
 
+  // In this process on every platform, Windows included: a link check is not
+  // a service command. Keep both engines' builds off the UI isolate.
+  static Future<String> checkLinks(String requestJson) =>
+      Isolate.run(() => _callJsonExportSync('CheckLinks', requestJson, '{}'));
+
   // Blocks while the link's engine instance starts - keep off the UI isolate.
   static Future<String> openLinkRelay(String requestJson) => Isolate.run(
     () => _callJsonExportSync('OpenLinkRelay', requestJson, '{}'),

@@ -2044,6 +2044,43 @@ class GlitchVpnCore {
     );
   }
 
+  /// Answers the link check instead of the native library when set, so the
+  /// result parsing is testable without it.
+  @visibleForTesting
+  static Future<String> Function(String requestJson)?
+  debugCheckLinksJsonProvider;
+
+  /// Per link, whether each engine can build it. Runs in this process on every
+  /// platform, with no [initialize], dial or engine start. [fingerprint] is the
+  /// pool's, and [LinkEngineVerdict.laterHop] is independent of
+  /// [LinkEngineVerdict.carried]. One result per input, in order. A request the
+  /// core refuses throws [PlatformException] `LINK_CHECK_FAILED`.
+  static Future<List<LinkCheckResult>> checkLinks(
+    List<String> links, {
+    String fingerprint = '',
+  }) async {
+    if (links.isEmpty) return const <LinkCheckResult>[];
+    final fp = fingerprint.trim();
+    final request = jsonEncode({
+      'links': links,
+      if (fp.isNotEmpty) 'fingerprint': fp,
+    });
+    final raw =
+        await (debugCheckLinksJsonProvider?.call(request) ??
+            GlitchVpnCoreFfi.checkLinks(request));
+    final parsed = LinkCheckResult.tryParse(raw);
+    if (parsed != null) return parsed;
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {}
+    throw _coreRefusal(
+      decoded,
+      code: 'LINK_CHECK_FAILED',
+      unreadable: 'unreadable link check results',
+    );
+  }
+
   /// The core answered `{"error": ...}`, or something unreadable in its place.
   static PlatformException _coreRefusal(
     Object? decoded, {
@@ -2381,6 +2418,99 @@ class PingResult {
         ? json['error'].toString()
         : null,
   );
+}
+
+/// A pool-refusal code from [GlitchVpnCore.checkLinks]. [none] is an empty
+/// code. [unknown] is a code this plugin does not name; the verdict's
+/// [LinkEngineVerdict.wire] still holds the core's text.
+enum LinkCheckCode {
+  none,
+  notInBuild,
+  protocol,
+  malformed,
+  unsupported,
+  unsafe,
+  invalid,
+  engine,
+  unknown;
+
+  static LinkCheckCode fromWire(String wire) => switch (wire) {
+    '' => none,
+    'not_in_build' => notInBuild,
+    'protocol' => protocol,
+    'malformed' => malformed,
+    'unsupported' => unsupported,
+    'unsafe' => unsafe,
+    'invalid' => invalid,
+    'engine' => engine,
+    _ => unknown,
+  };
+}
+
+/// One engine's answer for one link. [laterHop] is decided apart from
+/// [carried]: a link refused for the pool can still be a valid later hop.
+class LinkEngineVerdict {
+  final bool carried;
+  final bool laterHop;
+  final LinkCheckCode code;
+
+  /// The core's `code` string, including one this plugin does not name.
+  final String wire;
+  final String detail;
+
+  const LinkEngineVerdict({
+    required this.carried,
+    required this.laterHop,
+    required this.code,
+    required this.wire,
+    required this.detail,
+  });
+
+  factory LinkEngineVerdict.fromMap(Map<dynamic, dynamic> json) {
+    final wire = (json['code'] ?? '').toString();
+    return LinkEngineVerdict(
+      carried: json['carried'] == true,
+      laterHop: json['laterHop'] == true,
+      code: LinkCheckCode.fromWire(wire),
+      wire: wire,
+      detail: (json['detail'] ?? '').toString(),
+    );
+  }
+}
+
+/// The two engines' verdicts for one input link, in the request's order.
+class LinkCheckResult {
+  final LinkEngineVerdict xray;
+  final LinkEngineVerdict mihomo;
+
+  const LinkCheckResult({required this.xray, required this.mihomo});
+
+  /// Null when [json] is not a results answer. An unknown [LinkCheckCode]
+  /// is read as [LinkCheckCode.unknown], not rejected.
+  static List<LinkCheckResult>? tryParse(String json) {
+    try {
+      final decoded = jsonDecode(json);
+      if (decoded is! Map) return null;
+      final results = decoded['results'];
+      if (results is! List) return null;
+      final out = <LinkCheckResult>[];
+      for (final item in results) {
+        if (item is! Map) return null;
+        final xray = item['xray'];
+        final mihomo = item['mihomo'];
+        if (xray is! Map || mihomo is! Map) return null;
+        out.add(
+          LinkCheckResult(
+            xray: LinkEngineVerdict.fromMap(xray),
+            mihomo: LinkEngineVerdict.fromMap(mihomo),
+          ),
+        );
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 /// A relay [GlitchVpnCore.openLinkRelay] opened. The login is the relay's own

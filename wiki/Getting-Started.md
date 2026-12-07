@@ -268,6 +268,16 @@ versions and the core's own (`core`, its release tag; null for a core older
 than the one that reports it, and on Windows the build of the client DLL).
 `xrayCore` and `mihomo` are each null for an engine the build lacks.
 
+`checkLinks(links, fingerprint:)` asks which engine can build each link. It
+does not dial or start an engine, it runs in the calling process on every
+platform, and it does not need `initialize()`. `fingerprint` is the pool's.
+Each result has an `xray` and a `mihomo` verdict: `carried` is the pool, and
+`laterHop` is a named hop after the first, which can be true when `carried`
+is false because a hop keeps the link's own fingerprint. `code` is empty when
+the engine carried the link; a code this plugin does not name is
+`LinkCheckCode.unknown` and `wire` still holds the core's text. A request the
+core refuses throws `LINK_CHECK_FAILED`.
+
 Log lines arrive on `onLogsChanged` once `setLogsVerbosity` turns them on. Each
 `VpnLog` carries `at` (the core's time, in UTC), `level` (a `VpnLogLevel`:
 debug, info, warn, error or fatal, as the engine that wrote the line gave it),

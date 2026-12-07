@@ -78,6 +78,21 @@ class GlitchCoreBindings {
         ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)
       >();
 
+  ffi.Pointer<ffi.Char> CheckLinks(ffi.Pointer<ffi.Char> cRequestJSON) {
+    return _CheckLinks(cRequestJSON);
+  }
+
+  late final _CheckLinksPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)
+        >
+      >('CheckLinks');
+  late final _CheckLinks =
+      _CheckLinksPtr.asFunction<
+        ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)
+      >();
+
   ffi.Pointer<ffi.Char> OpenLinkRelay(ffi.Pointer<ffi.Char> cRequestJSON) {
     return _OpenLinkRelay(cRequestJSON);
   }

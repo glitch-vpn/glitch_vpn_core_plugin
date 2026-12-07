@@ -450,6 +450,162 @@ void main() {
     });
   });
 
+  group('checkLinks', () {
+    tearDown(() => GlitchVpnCore.debugCheckLinksJsonProvider = null);
+
+    const codes = <String, LinkCheckCode>{
+      'not_in_build': LinkCheckCode.notInBuild,
+      'protocol': LinkCheckCode.protocol,
+      'malformed': LinkCheckCode.malformed,
+      'unsupported': LinkCheckCode.unsupported,
+      'unsafe': LinkCheckCode.unsafe,
+      'invalid': LinkCheckCode.invalid,
+      'engine': LinkCheckCode.engine,
+    };
+
+    String answer({
+      required bool carried,
+      required bool laterHop,
+      required String code,
+      String detail = '',
+    }) => jsonEncode({
+      'results': [
+        {
+          'xray': {
+            'carried': carried,
+            'laterHop': laterHop,
+            'code': code,
+            'detail': detail,
+          },
+          'mihomo': {
+            'carried': true,
+            'laterHop': false,
+            'code': '',
+            'detail': '',
+          },
+        },
+      ],
+    });
+
+    test('an empty list does not ask the core', () async {
+      GlitchVpnCore.debugCheckLinksJsonProvider = (_) async =>
+          throw StateError('called');
+      expect(await GlitchVpnCore.checkLinks(const []), isEmpty);
+    });
+
+    test('sends the links and the fingerprint in use', () async {
+      final requests = <Map<String, Object?>>[];
+      GlitchVpnCore.debugCheckLinksJsonProvider = (request) async {
+        requests.add(jsonDecode(request) as Map<String, Object?>);
+        return '{"results":[]}';
+      };
+      await GlitchVpnCore.checkLinks(const [
+        'socks5://proxy.example:1080',
+      ], fingerprint: '  chrome  ');
+      await GlitchVpnCore.checkLinks(const ['a']);
+      await GlitchVpnCore.checkLinks(const ['a'], fingerprint: '  ');
+      expect(requests[0]['links'], ['socks5://proxy.example:1080']);
+      expect(requests[0]['fingerprint'], 'chrome');
+      expect(requests[1].containsKey('fingerprint'), isFalse);
+      expect(requests[2].containsKey('fingerprint'), isFalse);
+    });
+
+    test('reads laterHop apart from carried, and every code', () async {
+      for (final entry in codes.entries) {
+        GlitchVpnCore.debugCheckLinksJsonProvider = (_) async => answer(
+          carried: false,
+          laterHop: true,
+          code: entry.key,
+          detail: 'pool refusal',
+        );
+        final results = await GlitchVpnCore.checkLinks(const ['a']);
+        final xray = results.single.xray;
+        expect(xray.carried, isFalse, reason: entry.key);
+        expect(xray.laterHop, isTrue, reason: entry.key);
+        expect(xray.code, entry.value, reason: entry.key);
+        expect(xray.wire, entry.key, reason: entry.key);
+        expect(xray.detail, 'pool refusal', reason: entry.key);
+        expect(results.single.mihomo.carried, isTrue, reason: entry.key);
+        expect(
+          results.single.mihomo.code,
+          LinkCheckCode.none,
+          reason: entry.key,
+        );
+      }
+    });
+
+    test('an unknown code is kept, not thrown', () async {
+      GlitchVpnCore.debugCheckLinksJsonProvider = (_) async =>
+          answer(carried: false, laterHop: false, code: 'not_a_code');
+      final verdict = (await GlitchVpnCore.checkLinks(const ['a'])).single.xray;
+      expect(verdict.code, LinkCheckCode.unknown);
+      expect(verdict.wire, 'not_a_code');
+    });
+
+    test('throws with the core reason when it refuses the request', () async {
+      GlitchVpnCore.debugCheckLinksJsonProvider = (_) async =>
+          '{"error":"Invalid link check request."}';
+      await expectLater(
+        GlitchVpnCore.checkLinks(const ['a']),
+        throwsA(
+          isA<PlatformException>()
+              .having((e) => e.code, 'code', 'LINK_CHECK_FAILED')
+              .having(
+                (e) => e.message,
+                'message',
+                'Invalid link check request.',
+              ),
+        ),
+      );
+    });
+
+    test('a malformed answer is a refusal, not an empty result', () async {
+      for (final garbage in [
+        'not json',
+        '[]',
+        '42',
+        '{}',
+        '{"results":[1]}',
+        '{"results":[{"xray":{}}]}',
+      ]) {
+        GlitchVpnCore.debugCheckLinksJsonProvider = (_) async => garbage;
+        await expectLater(
+          GlitchVpnCore.checkLinks(const ['a']),
+          throwsA(
+            isA<PlatformException>()
+                .having((e) => e.code, 'code', 'LINK_CHECK_FAILED')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  'unreadable link check results',
+                ),
+          ),
+          reason: garbage,
+        );
+      }
+    });
+  });
+
+  group('LinkCheckResult', () {
+    test('a missing field takes the default', () {
+      final parsed = LinkCheckResult.tryParse(
+        '{"results":[{"xray":{},"mihomo":{"carried":true}}]}',
+      )!;
+      expect(parsed.single.xray.carried, isFalse);
+      expect(parsed.single.xray.laterHop, isFalse);
+      expect(parsed.single.xray.code, LinkCheckCode.none);
+      expect(parsed.single.xray.wire, isEmpty);
+      expect(parsed.single.xray.detail, isEmpty);
+      expect(parsed.single.mihomo.carried, isTrue);
+    });
+
+    test('garbage is null', () {
+      expect(LinkCheckResult.tryParse('not json'), isNull);
+      expect(LinkCheckResult.tryParse('[1,2]'), isNull);
+      expect(LinkCheckResult.tryParse('{"error":"no"}'), isNull);
+    });
+  });
+
   test('PingResult.fromJson tolerates missing fields', () {
     final r = PingResult.fromJson(const {
       'index': 3,

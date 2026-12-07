@@ -247,6 +247,10 @@ class _CoreTestPageState extends State<CoreTestPage> {
   List<PingResult>? _pingResults;
   String? _pingError;
 
+  bool _checkingLinks = false;
+  List<LinkCheckResult>? _linkChecks;
+  String? _linkCheckError;
+
   LinkRelay? _relay;
   bool _relayBusy = false;
   String? _relayResult;
@@ -516,6 +520,32 @@ class _CoreTestPageState extends State<CoreTestPage> {
     });
   }
 
+  Future<void> _checkLinks() async {
+    final links = _linksFromConfig();
+    if (links.isEmpty) return;
+    setState(() {
+      _checkingLinks = true;
+      _linkChecks = null;
+      _linkCheckError = null;
+    });
+    List<LinkCheckResult>? results;
+    String? error;
+    try {
+      results = await GlitchVpnCore.checkLinks(
+        links,
+        fingerprint: _fingerprint,
+      );
+    } on PlatformException catch (e) {
+      error = '${e.code}: ${e.message ?? ''}';
+    }
+    if (!mounted) return;
+    setState(() {
+      _checkingLinks = false;
+      _linkChecks = results;
+      _linkCheckError = error;
+    });
+  }
+
   Future<void> _openRelay() async {
     final links = _linksFromConfig();
     if (links.isEmpty) return;
@@ -700,6 +730,8 @@ class _CoreTestPageState extends State<CoreTestPage> {
               _dnsCard(),
               const SizedBox(height: 12),
               _pingCard(),
+              const SizedBox(height: 12),
+              _linkCheckCard(),
               const SizedBox(height: 12),
               _relayCard(),
               const SizedBox(height: 12),
@@ -1795,6 +1827,84 @@ class _CoreTestPageState extends State<CoreTestPage> {
           ),
         ],
       ),
+    );
+  }
+
+  Widget _linkCheckCard() => Card(
+    child: Padding(
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Text(
+                'Link check',
+                style: TextStyle(fontWeight: FontWeight.bold),
+              ),
+              const Spacer(),
+              if (_checkingLinks)
+                const SizedBox(
+                  width: 16,
+                  height: 16,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              TextButton.icon(
+                onPressed: _checkingLinks ? null : _checkLinks,
+                icon: const Icon(Icons.fact_check_outlined),
+                label: const Text('Check'),
+              ),
+            ],
+          ),
+          const Text(
+            'Uses the fingerprint above. carried is the pool; a later hop '
+            'can still be accepted when the pool refuses the link.',
+            style: TextStyle(fontSize: 11, color: Colors.grey),
+          ),
+          if (_linkCheckError != null)
+            SelectableText(
+              _linkCheckError!,
+              style: const TextStyle(color: Colors.red, fontSize: 11),
+            ),
+          if (_linkChecks != null)
+            for (var i = 0; i < _linkChecks!.length; i++) _linkCheckBlock(i),
+        ],
+      ),
+    ),
+  );
+
+  Widget _linkCheckBlock(int index) {
+    final links = _linksFromConfig();
+    final label = index < links.length
+        ? _shortLink(links[index])
+        : 'link $index';
+    final result = _linkChecks![index];
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(
+            label,
+            style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
+          ),
+          _verdictLine('xray', result.xray),
+          _verdictLine('mihomo', result.mihomo),
+        ],
+      ),
+    );
+  }
+
+  Widget _verdictLine(String engine, LinkEngineVerdict verdict) {
+    final bits = [
+      verdict.carried ? 'carried' : 'refused',
+      if (verdict.laterHop) 'later hop',
+      if (verdict.wire.isNotEmpty) verdict.wire,
+      if (verdict.detail.isNotEmpty) verdict.detail,
+    ].join('  ');
+    return Text(
+      '$engine  $bits',
+      style: const TextStyle(fontFamily: 'monospace', fontSize: 11),
     );
   }
 
