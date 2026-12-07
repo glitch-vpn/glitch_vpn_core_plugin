@@ -9,6 +9,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -637,8 +639,7 @@ class GlitchVpnService : VpnService() {
     }
 
     // Below 24 there is no default-network callback; the core's liveness
-    // reset covers those devices. This process is outside its own tun, so
-    // the default network reported here is the underlying one.
+    // reset covers those devices.
     private fun followDefaultNetwork() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
         if (defaultNetworkCallback != null) {
@@ -686,8 +687,22 @@ class GlitchVpnService : VpnService() {
             Log.w(TAG, "default network callback not registered: no connectivity manager")
             return
         }
+        // From Android 9 the default-network callback hands a VPN app its own
+        // VPN, even when its process is outside the tunnel (measured on a
+        // Pixel 9): a request that leaves VPNs out names the network beneath.
+        val beneath = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
         try {
-            cm.registerDefaultNetworkCallback(callback)
+            when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
+                    cm.registerBestMatchingNetworkCallback(beneath, callback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
+                    cm.requestNetwork(beneath, callback)
+                else -> cm.registerDefaultNetworkCallback(callback)
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "default network callback not registered: ${t.message}")
             return

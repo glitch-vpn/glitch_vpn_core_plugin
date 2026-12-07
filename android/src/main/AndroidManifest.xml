@@ -4,6 +4,8 @@
     package="com.glitch_vpn.core">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <!-- Android 9 to 11 follow the network beneath the tunnel with requestNetwork, which needs it. -->
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- Split tunnelling counts a listed app only when it is installed; without this permission an
          installed app hidden by package visibility reads as absent and stays outside the tunnel. -->
