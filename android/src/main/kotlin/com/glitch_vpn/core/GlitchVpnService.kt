@@ -7,6 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -116,6 +120,11 @@ class GlitchVpnService : VpnService() {
     // coreCalls calls it.
     private external fun nativeEngineTraffic(): String
 
+    // Direct, not through coreCalls: callIfIdle drops a call that overlaps
+    // another, and a reset must not be dropped. Returns at once, and does
+    // nothing when no session is running.
+    private external fun nativeEngineResetConnections()
+
     // This app's bytes on the network when the tunnel came up.
     private var uidRxAtStart = TrafficStats.UNSUPPORTED.toLong()
     private var uidTxAtStart = TrafficStats.UNSUPPORTED.toLong()
@@ -138,6 +147,9 @@ class GlitchVpnService : VpnService() {
     private val sessions = SessionGeneration()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stuckDisconnectCallback: Runnable? = null
+    private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
+    private var networkFollow: DefaultNetworkFollow<Network>? = null
+    private var followedNetwork: Network? = null
 
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
 
@@ -604,6 +616,7 @@ class GlitchVpnService : VpnService() {
                 sendTunReady(intent, engineFd)
                 stopKeepAliveUpdates()
                 startKeepAliveUpdates()
+                followDefaultNetwork()
                 Service.START_STICKY
             }
         } catch (t: Throwable) {
@@ -617,11 +630,115 @@ class GlitchVpnService : VpnService() {
     // A start that fails while an earlier one's tunnel is held must not
     // leave that tunnel up with no engine.
     private fun releaseHeldTunnel() {
+        stopFollowingDefaultNetwork()
         try { ownerPfd?.close() } catch (t: Throwable) {
             Log.w(TAG, "held PFD close error: ${t.message}")
         }
         ownerPfd = null
         tunFd = -1
+    }
+
+    // Below 24 there is no default-network callback; the core's liveness
+    // reset covers those devices. This process is outside its own tun, so
+    // the default network reported here is the underlying one.
+    private fun followDefaultNetwork() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        if (defaultNetworkCallback != null) {
+            // establish() replaced the interface and dropped the underlying
+            // networks set on the previous one. One callback stays registered.
+            applyUnderlyingNetworks(followedNetwork?.let { arrayOf(it) })
+            return
+        }
+        val follow = DefaultNetworkFollow<Network>(
+            debounceMs = 1_000L,
+            schedule = { delayMs, action ->
+                val posted = Runnable { action() }
+                mainHandler.postDelayed(posted, delayMs)
+                val cancel: () -> Unit = { mainHandler.removeCallbacks(posted) }
+                cancel
+            },
+            reset = {
+                try {
+                    nativeEngineResetConnections()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "engine connection reset failed: ${t.message}")
+                }
+            },
+        )
+        // Reports arrive on the connectivity thread; stop runs on the main thread.
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                mainHandler.post { onDefaultNetwork(network) }
+            }
+
+            override fun onCapabilitiesChanged(
+                network: Network,
+                networkCapabilities: NetworkCapabilities,
+            ) {
+                mainHandler.post { onDefaultNetwork(network) }
+            }
+
+            override fun onLinkPropertiesChanged(
+                network: Network,
+                linkProperties: LinkProperties,
+            ) {
+                mainHandler.post { onDefaultNetwork(network) }
+            }
+
+            override fun onLost(network: Network) {
+                mainHandler.post { onDefaultNetworkLost(network) }
+            }
+        }
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        if (cm == null) {
+            Log.w(TAG, "default network callback not registered: no connectivity manager")
+            return
+        }
+        try {
+            cm.registerDefaultNetworkCallback(callback)
+        } catch (t: Throwable) {
+            Log.w(TAG, "default network callback not registered: ${t.message}")
+            return
+        }
+        networkFollow = follow
+        defaultNetworkCallback = callback
+    }
+
+    private fun onDefaultNetwork(network: Network) {
+        if (networkFollow?.onDefault(network) != UnderlyingNetworks.Set) return
+        followedNetwork = network
+        applyUnderlyingNetworks(arrayOf(network))
+    }
+
+    private fun onDefaultNetworkLost(network: Network) {
+        if (networkFollow?.onLost(network) != UnderlyingNetworks.Clear) return
+        followedNetwork = null
+        applyUnderlyingNetworks(null)
+    }
+
+    private fun applyUnderlyingNetworks(networks: Array<Network>?) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) return
+        try {
+            setUnderlyingNetworks(networks)
+        } catch (t: Throwable) {
+            Log.w(TAG, "setUnderlyingNetworks failed: ${t.message}")
+        }
+    }
+
+    private fun stopFollowingDefaultNetwork() {
+        networkFollow?.stop()
+        networkFollow = null
+        followedNetwork = null
+        val callback = defaultNetworkCallback ?: return
+        defaultNetworkCallback = null
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return
+        try {
+            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+            cm.unregisterNetworkCallback(callback)
+        } catch (t: Throwable) {
+            // unregisterNetworkCallback throws when the callback is not registered.
+            Log.w(TAG, "default network callback unregister: ${t.message}")
+        }
     }
 
     private fun showDisconnecting() {
@@ -694,6 +811,7 @@ class GlitchVpnService : VpnService() {
 
     override fun onRevoke() {
         Log.w(TAG, "VPN revoked by Android; requesting core disconnect")
+        stopFollowingDefaultNetwork()
         Handler(Looper.getMainLooper()).post {
             requestCoreDisconnect("onRevoke", 5_000)
         }
@@ -740,6 +858,7 @@ class GlitchVpnService : VpnService() {
     private fun handleActionFinalize(): Int {
         Log.i(TAG, "ACTION_FINALIZE received -> clearing state")
         sessions.end()
+        stopFollowingDefaultNetwork()
         stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
         stuckDisconnectCallback = null
         disconnecting = false
@@ -777,6 +896,7 @@ class GlitchVpnService : VpnService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        stopFollowingDefaultNetwork()
         if (instance == this) instance = null
         inForeground = false
         destroySystemStartEngine()
