@@ -650,7 +650,6 @@ class GlitchVpnService : VpnService() {
             return
         }
         val follow = DefaultNetworkFollow<Network>(
-            debounceMs = 1_000L,
             schedule = { delayMs, action ->
                 val posted = Runnable { action() }
                 mainHandler.postDelayed(posted, delayMs)
@@ -665,28 +664,34 @@ class GlitchVpnService : VpnService() {
                 }
             },
         )
-        // Reports arrive on the connectivity thread; stop runs on the main thread.
+        // Reports arrive on the connectivity thread and are handled on the main
+        // thread, where every stop runs. A report posted before its callback
+        // was unregistered belongs to a tunnel that is gone, and is dropped.
         val callback = object : ConnectivityManager.NetworkCallback() {
+            private fun onMain(report: () -> Unit) {
+                mainHandler.post { if (defaultNetworkCallback === this) report() }
+            }
+
             override fun onAvailable(network: Network) {
-                mainHandler.post { onDefaultNetwork(network) }
+                onMain { onDefaultNetwork(network) }
             }
 
             override fun onCapabilitiesChanged(
                 network: Network,
                 networkCapabilities: NetworkCapabilities,
             ) {
-                mainHandler.post { onDefaultNetwork(network) }
+                onMain { onDefaultNetwork(network) }
             }
 
             override fun onLinkPropertiesChanged(
                 network: Network,
                 linkProperties: LinkProperties,
             ) {
-                mainHandler.post { onDefaultNetwork(network) }
+                onMain { onDefaultNetwork(network) }
             }
 
             override fun onLost(network: Network) {
-                mainHandler.post { onDefaultNetworkLost(network) }
+                onMain { onDefaultNetworkLost(network) }
             }
         }
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
@@ -811,8 +816,9 @@ class GlitchVpnService : VpnService() {
 
     override fun onRevoke() {
         Log.w(TAG, "VPN revoked by Android; requesting core disconnect")
-        stopFollowingDefaultNetwork()
+        // Android calls this on a binder thread.
         Handler(Looper.getMainLooper()).post {
+            stopFollowingDefaultNetwork()
             requestCoreDisconnect("onRevoke", 5_000)
         }
     }
