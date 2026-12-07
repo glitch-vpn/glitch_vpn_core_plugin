@@ -8,9 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
-import android.net.LinkProperties
 import android.net.Network
-import android.net.NetworkCapabilities
 import android.net.TrafficStats
 import android.net.VpnService
 import android.os.Build
@@ -646,6 +644,7 @@ class GlitchVpnService : VpnService() {
         if (defaultNetworkCallback != null) {
             // establish() replaced the interface and dropped the underlying
             // networks set on the previous one. One callback stays registered.
+            networkFollow?.engineReplaced()
             applyUnderlyingNetworks(followedNetwork?.let { arrayOf(it) })
             return
         }
@@ -672,21 +671,9 @@ class GlitchVpnService : VpnService() {
                 mainHandler.post { if (defaultNetworkCallback === this) report() }
             }
 
+            // A new default network always arrives here first; capability and
+            // link changes of the same network do not move it.
             override fun onAvailable(network: Network) {
-                onMain { onDefaultNetwork(network) }
-            }
-
-            override fun onCapabilitiesChanged(
-                network: Network,
-                networkCapabilities: NetworkCapabilities,
-            ) {
-                onMain { onDefaultNetwork(network) }
-            }
-
-            override fun onLinkPropertiesChanged(
-                network: Network,
-                linkProperties: LinkProperties,
-            ) {
                 onMain { onDefaultNetwork(network) }
             }
 

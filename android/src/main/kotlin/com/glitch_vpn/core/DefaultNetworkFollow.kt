@@ -45,6 +45,12 @@ internal class DefaultNetworkFollow<T : Any>(
         return UnderlyingNetworks.Clear
     }
 
+    /**
+     * A new engine took over the tunnel and dials on the current network,
+     * so a reset armed for the one before it is dropped.
+     */
+    fun engineReplaced() = cancelReset()
+
     fun stop() {
         stopped = true
         cancelReset()

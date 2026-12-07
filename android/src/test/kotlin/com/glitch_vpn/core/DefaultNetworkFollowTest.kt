@@ -142,4 +142,20 @@ internal class DefaultNetworkFollowTest {
         clock.advance(10_000)
         assertTrue(clock.resets.isEmpty())
     }
+
+    @Test
+    fun aReplacedEngineDropsThePendingResetAndKeepsFollowing() {
+        val clock = FakeScheduler()
+        val follow = clock.follow()
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        clock.advance(400)
+        follow.engineReplaced()
+        clock.advance(10_000)
+        assertTrue(clock.resets.isEmpty())
+        assertEquals(UnderlyingNetworks.Keep, follow.onDefault("cell"))
+        assertEquals(UnderlyingNetworks.Set, follow.onDefault("wifi"))
+        clock.advance(1_000)
+        assertEquals(listOf(11_400L), clock.resets)
+    }
 }
