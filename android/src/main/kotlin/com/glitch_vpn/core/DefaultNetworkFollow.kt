@@ -21,7 +21,6 @@ internal class DefaultNetworkFollow<T : Any>(
     private var stopped = false
     private var cancelPending: (() -> Unit)? = null
 
-    /** [network] is now the default. */
     fun onDefault(network: T): UnderlyingNetworks {
         if (stopped) return UnderlyingNetworks.Keep
         if (!seen) {
