@@ -535,8 +535,8 @@ class _CoreTestPageState extends State<CoreTestPage> {
         links,
         fingerprint: _fingerprint,
       );
-    } on PlatformException catch (e) {
-      error = '${e.code}: ${e.message ?? ''}';
+    } catch (e) {
+      error = e is PlatformException ? '${e.code}: ${e.message ?? ''}' : '$e';
     }
     if (!mounted) return;
     setState(() {

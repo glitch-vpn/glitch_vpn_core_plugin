@@ -2054,7 +2054,8 @@ class GlitchVpnCore {
   /// platform, with no [initialize], dial or engine start. [fingerprint] is the
   /// pool's, and [LinkEngineVerdict.laterHop] is independent of
   /// [LinkEngineVerdict.carried]. One result per input, in order. A request the
-  /// core refuses throws [PlatformException] `LINK_CHECK_FAILED`.
+  /// core refuses, or an answer that is not one complete verdict per link,
+  /// throws [PlatformException] `LINK_CHECK_FAILED`.
   static Future<List<LinkCheckResult>> checkLinks(
     List<String> links, {
     String fingerprint = '',
@@ -2069,7 +2070,7 @@ class GlitchVpnCore {
         await (debugCheckLinksJsonProvider?.call(request) ??
             GlitchVpnCoreFfi.checkLinks(request));
     final parsed = LinkCheckResult.tryParse(raw);
-    if (parsed != null) return parsed;
+    if (parsed != null && parsed.length == links.length) return parsed;
     Object? decoded;
     try {
       decoded = jsonDecode(raw);
@@ -2466,14 +2467,25 @@ class LinkEngineVerdict {
     required this.detail,
   });
 
-  factory LinkEngineVerdict.fromMap(Map<dynamic, dynamic> json) {
-    final wire = (json['code'] ?? '').toString();
+  /// Null unless `carried` and `laterHop` are bools and `code` and `detail`
+  /// are strings.
+  static LinkEngineVerdict? tryFromMap(Map<dynamic, dynamic> json) {
+    final carried = json['carried'];
+    final laterHop = json['laterHop'];
+    final wire = json['code'];
+    final detail = json['detail'];
+    if (carried is! bool ||
+        laterHop is! bool ||
+        wire is! String ||
+        detail is! String) {
+      return null;
+    }
     return LinkEngineVerdict(
-      carried: json['carried'] == true,
-      laterHop: json['laterHop'] == true,
+      carried: carried,
+      laterHop: laterHop,
       code: LinkCheckCode.fromWire(wire),
       wire: wire,
-      detail: (json['detail'] ?? '').toString(),
+      detail: detail,
     );
   }
 }
@@ -2485,8 +2497,9 @@ class LinkCheckResult {
 
   const LinkCheckResult({required this.xray, required this.mihomo});
 
-  /// Null when [json] is not a results answer. An unknown [LinkCheckCode]
-  /// is read as [LinkCheckCode.unknown], not rejected.
+  /// Null when [json] is not a results answer, or an engine omits a field or
+  /// gives it the wrong type. An unknown [LinkCheckCode] is read as
+  /// [LinkCheckCode.unknown], not rejected.
   static List<LinkCheckResult>? tryParse(String json) {
     try {
       final decoded = jsonDecode(json);
@@ -2496,15 +2509,13 @@ class LinkCheckResult {
       final out = <LinkCheckResult>[];
       for (final item in results) {
         if (item is! Map) return null;
-        final xray = item['xray'];
-        final mihomo = item['mihomo'];
-        if (xray is! Map || mihomo is! Map) return null;
-        out.add(
-          LinkCheckResult(
-            xray: LinkEngineVerdict.fromMap(xray),
-            mihomo: LinkEngineVerdict.fromMap(mihomo),
-          ),
-        );
+        final xrayMap = item['xray'];
+        final mihomoMap = item['mihomo'];
+        if (xrayMap is! Map || mihomoMap is! Map) return null;
+        final xray = LinkEngineVerdict.tryFromMap(xrayMap);
+        final mihomo = LinkEngineVerdict.tryFromMap(mihomoMap);
+        if (xray == null || mihomo == null) return null;
+        out.add(LinkCheckResult(xray: xray, mihomo: mihomo));
       }
       return out;
     } catch (_) {

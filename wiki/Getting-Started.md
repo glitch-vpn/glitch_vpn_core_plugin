@@ -273,10 +273,10 @@ does not dial or start an engine, it runs in the calling process on every
 platform, and it does not need `initialize()`. `fingerprint` is the pool's.
 Each result has an `xray` and a `mihomo` verdict: `carried` is the pool, and
 `laterHop` is a named hop after the first, which can be true when `carried`
-is false because a hop keeps the link's own fingerprint. `code` is empty when
-the engine carried the link; a code this plugin does not name is
-`LinkCheckCode.unknown` and `wire` still holds the core's text. A request the
-core refuses throws `LINK_CHECK_FAILED`.
+is false because a hop keeps the link's own fingerprint. A carried link
+comes back as `LinkCheckCode.none` with an empty `wire`; a code this plugin
+does not name is `LinkCheckCode.unknown` and `wire` still holds the core's
+text. A request the core refuses throws `LINK_CHECK_FAILED`.
 
 Log lines arrive on `onLogsChanged` once `setLogsVerbosity` turns them on. Each
 `VpnLog` carries `at` (the core's time, in UTC), `level` (a `VpnLogLevel`:

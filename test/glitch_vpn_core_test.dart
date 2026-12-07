@@ -497,7 +497,7 @@ void main() {
       final requests = <Map<String, Object?>>[];
       GlitchVpnCore.debugCheckLinksJsonProvider = (request) async {
         requests.add(jsonDecode(request) as Map<String, Object?>);
-        return '{"results":[]}';
+        return answer(carried: true, laterHop: false, code: '');
       };
       await GlitchVpnCore.checkLinks(const [
         'socks5://proxy.example:1080',
@@ -560,13 +560,21 @@ void main() {
     });
 
     test('a malformed answer is a refusal, not an empty result', () async {
+      final one = jsonDecode(
+        answer(carried: true, laterHop: false, code: ''),
+      )['results'][0];
       for (final garbage in [
         'not json',
         '[]',
         '42',
         '{}',
+        '{"results":[]}',
+        jsonEncode({
+          'results': [one, one],
+        }),
         '{"results":[1]}',
         '{"results":[{"xray":{}}]}',
+        '{"results":[{"xray":{},"mihomo":{"carried":true}}]}',
       ]) {
         GlitchVpnCore.debugCheckLinksJsonProvider = (_) async => garbage;
         await expectLater(
@@ -587,16 +595,37 @@ void main() {
   });
 
   group('LinkCheckResult', () {
-    test('a missing field takes the default', () {
-      final parsed = LinkCheckResult.tryParse(
-        '{"results":[{"xray":{},"mihomo":{"carried":true}}]}',
-      )!;
-      expect(parsed.single.xray.carried, isFalse);
-      expect(parsed.single.xray.laterHop, isFalse);
-      expect(parsed.single.xray.code, LinkCheckCode.none);
-      expect(parsed.single.xray.wire, isEmpty);
-      expect(parsed.single.xray.detail, isEmpty);
-      expect(parsed.single.mihomo.carried, isTrue);
+    test('a partial engine object is unreadable', () {
+      const complete = {
+        'carried': true,
+        'laterHop': false,
+        'code': '',
+        'detail': '',
+      };
+      for (final xray in <Object>[
+        <String, Object?>{},
+        {'carried': true},
+        {'carried': 'yes', 'laterHop': false, 'code': '', 'detail': ''},
+        {'carried': true, 'laterHop': 1, 'code': '', 'detail': ''},
+        {'carried': true, 'laterHop': false, 'code': 1, 'detail': ''},
+        {'carried': true, 'laterHop': false, 'code': '', 'detail': false},
+      ]) {
+        final raw = jsonEncode({
+          'results': [
+            {'xray': xray, 'mihomo': complete},
+          ],
+        });
+        expect(LinkCheckResult.tryParse(raw), isNull, reason: raw);
+      }
+      final swapped = jsonEncode({
+        'results': [
+          {
+            'xray': complete,
+            'mihomo': {'carried': true},
+          },
+        ],
+      });
+      expect(LinkCheckResult.tryParse(swapped), isNull);
     });
 
     test('garbage is null', () {
