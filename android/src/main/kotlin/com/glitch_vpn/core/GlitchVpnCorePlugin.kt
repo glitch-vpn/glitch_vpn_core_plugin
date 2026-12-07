@@ -2,6 +2,7 @@ package com.glitch_vpn.core
 
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -14,6 +15,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.Process
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -233,7 +235,10 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             }
 
             "setStartWithSystem" -> {
-                val ctx = appContext ?: run { result.success(false); return }
+                val ctx = appContext ?: run {
+                    result.error("NO_CONTEXT", "Application context missing", null)
+                    return
+                }
                 val enabled = call.argument<Boolean>("enabled") == true
                 if (!SystemStartComponents.setEnabled(ctx, enabled)) {
                     result.error("START_WITH_SYSTEM", "Could not set the receivers", null)
@@ -251,7 +256,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 val ctx = appContext ?: run { result.success(null); return }
                 result.success(hashMapOf(
                     "handle" to PluginPrefs.systemStartHandle(ctx),
-                    "reason" to GlitchVpnService.systemStartReason,
+                    "reason" to GlitchVpnService.readSystemStartReason(),
                 ))
             }
 
@@ -378,15 +383,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
             "vpnPermissionGranted" -> {
                 val ctx = appContext ?: run { result.success(null); return }
-                // prepare() returns null when consent is already granted. It
-                // does not show a dialog; a non-null result would be that dialog.
-                val granted = try {
-                    VpnService.prepare(ctx) == null
-                } catch (t: Throwable) {
-                    Log.w(TAG, "vpn permission: ${t.message}")
-                    null
-                }
-                result.success(granted)
+                result.success(readVpnConsent(ctx))
             }
 
             "requestVpnPermission" -> {
@@ -429,18 +426,40 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
     }
 
-    // Exemption first, then Android 9's background restriction, otherwise the
-    // ordinary bucket. Below API 28 the restriction flag does not exist.
+    // isIgnoringBatteryOptimizations is API 23. Below that the method must
+    // not be called; BatteryLimit answers unrestricted.
     private fun readBatteryState(ctx: Context): String? {
+        val sdk = Build.VERSION.SDK_INT
+        if (sdk < Build.VERSION_CODES.M) {
+            return BatteryLimit.of(sdk, ignoringOptimizations = false, backgroundRestricted = false)
+        }
         return try {
             val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
             val ignoring = pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
-            val restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            val restricted = sdk >= Build.VERSION_CODES.P &&
                 (ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
                     ?.isBackgroundRestricted == true
-            BatteryLimit.of(ignoring, restricted)
+            BatteryLimit.of(sdk, ignoring, restricted)
         } catch (t: Throwable) {
             Log.w(TAG, "battery state: ${t.message}")
+            null
+        }
+    }
+
+    // A read of this app's own op. prepare() would grant it and revoke
+    // whichever other app held it, so it is not used here.
+    @Suppress("DEPRECATION")
+    private fun readVpnConsent(ctx: Context): Boolean? {
+        return try {
+            val ops = ctx.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ops.unsafeCheckOpNoThrow(VpnConsent.OP, Process.myUid(), ctx.packageName)
+            } else {
+                ops.checkOpNoThrow(VpnConsent.OP, Process.myUid(), ctx.packageName)
+            }
+            VpnConsent.granted(mode)
+        } catch (t: Throwable) {
+            Log.w(TAG, "vpn permission: ${t.message}")
             null
         }
     }

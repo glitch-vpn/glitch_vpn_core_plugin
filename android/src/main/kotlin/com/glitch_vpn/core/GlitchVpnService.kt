@@ -75,9 +75,12 @@ class GlitchVpnService : VpnService() {
         // the next instance's calls too, rather than parking a thread each.
         private val coreCalls = CoreCallThread()
 
-        /** Why the system started the service: "alwaysOn", "restart", "boot" or "update". */
-        @Volatile var systemStartReason: String? = null
-            private set
+        /**
+         * The reason the handler should act on. Reading it is what a later
+         * decline compares, so a reason raised after this read is not the
+         * one the handler answered.
+         */
+        fun readSystemStartReason(): String? = instance?.currentSystemStartReason()
 
         /** The service is up and in the foreground, so a plain start reaches it from anywhere. */
         @Volatile var inForeground: Boolean = false
@@ -145,6 +148,7 @@ class GlitchVpnService : VpnService() {
 
     // Delayed callbacks act only for the session that posted them.
     private val sessions = SessionGeneration()
+    private val systemStarts = SystemStartSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stuckDisconnectCallback: Runnable? = null
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -190,19 +194,29 @@ class GlitchVpnService : VpnService() {
         }
     }
 
+    internal fun currentSystemStartReason(): String? = systemStarts.readReason()
+
     private fun handleSystemStart(reason: String): Int {
-        if (ownerPfd != null) {
-            Log.i(TAG, "System start over a live tunnel: nothing to do")
-            // A receiver's startForegroundService still has to reach
-            // startForeground, or the system kills the process for missing it.
-            if (SystemStarts.fromReceiver(reason)) {
-                try {
-                    startAsForeground()
-                } catch (t: Throwable) {
-                    Log.w(TAG, "System start could not go foreground: ${t.message}")
-                }
+        // A receiver's startForegroundService still has to reach
+        // startForeground, or the system kills the process for missing it.
+        val fromReceiver = SystemStarts.fromReceiver(reason)
+        when (systemStarts.onStart(reason, tunnelUp = ownerPfd != null)) {
+            SystemStartArrival.KeepTunnel -> {
+                Log.i(TAG, "System start over a live tunnel: nothing to do")
+                if (fromReceiver) startForegroundQuietly()
+                return Service.START_STICKY
             }
-            return Service.START_STICKY
+            SystemStartArrival.Absorbed -> {
+                Log.i(TAG, "System start kept the in-flight reason over $reason")
+                if (fromReceiver) startForegroundQuietly()
+                return Service.START_NOT_STICKY
+            }
+            SystemStartArrival.Raised -> {
+                Log.i(TAG, "System start raised the in-flight reason to $reason")
+                if (fromReceiver) startForegroundQuietly()
+                return Service.START_NOT_STICKY
+            }
+            SystemStartArrival.Begin -> Unit
         }
         val session = sessions.begin()
         disconnecting = false
@@ -211,12 +225,12 @@ class GlitchVpnService : VpnService() {
         countryLine = ""
         statsLine = ""
         texts = texts ?: PluginPrefs.notificationTexts(this)
-        systemStartReason = reason
         try {
             startAsForeground()
         } catch (t: Throwable) {
             // A restart from the background may not go foreground (Android 12+).
             Log.w(TAG, "System start could not go foreground: ${t.message}")
+            systemStarts.finished()
             stopSelf()
             return Service.START_NOT_STICKY
         }
@@ -230,21 +244,64 @@ class GlitchVpnService : VpnService() {
         if (!GlitchVpnCorePlugin.runSystemStartInUi()) startSystemStartEngine()
         // A handler that neither connects nor returns must not hold the
         // service (and, under lockdown, the device's traffic) forever.
+        armNoTunnelStop(session)
+        return Service.START_NOT_STICKY
+    }
+
+    private fun armNoTunnelStop(session: Long) {
         mainHandler.postDelayed({
             if (sessions.isCurrent(session) && ownerPfd == null && instance == this) {
                 Log.w(TAG, "System start: no tunnel after 60s, stopping")
                 stopWithoutTunnel()
             }
         }, 60_000)
-        return Service.START_NOT_STICKY
     }
 
     private fun handleSystemStartDeclined(): Int {
-        if (ownerPfd == null) {
-            Log.i(TAG, "System start declined by the app: stopping")
-            stopWithoutTunnel()
+        when (systemStarts.onDecline(ownerPfd != null)) {
+            SystemStartDecline.KeepConnect ->
+                Log.i(TAG, "System start decline kept the connect")
+            SystemStartDecline.RunAgain -> {
+                Log.i(TAG, "System start decline answered a raised reason: running the handler again")
+                // The stop armed for the first start would cut this run short, or
+                // is already stale if a connect began a new session.
+                armNoTunnelStop(sessions.begin())
+                rerunSystemStartHandler()
+            }
+            SystemStartDecline.Stop -> {
+                if (ownerPfd == null) {
+                    Log.i(TAG, "System start declined by the app: stopping")
+                    stopWithoutTunnel()
+                }
+            }
         }
         return Service.START_NOT_STICKY
+    }
+
+    // The in-flight handler reads the raised reason, or its decline runs it
+    // again. A second engine would race that handler.
+    private fun rerunSystemStartHandler() {
+        if (GlitchVpnCorePlugin.runSystemStartInUi()) return
+        val engine = systemStartEngine
+        if (engine == null) {
+            startSystemStartEngine()
+            return
+        }
+        mainHandler.post {
+            try {
+                channelOf(engine).invokeMethod("runSystemStart", null)
+            } catch (t: Throwable) {
+                Log.w(TAG, "system start re-run failed: ${t.message}")
+            }
+        }
+    }
+
+    private fun startForegroundQuietly() {
+        try {
+            startAsForeground()
+        } catch (t: Throwable) {
+            Log.w(TAG, "System start could not go foreground: ${t.message}")
+        }
     }
 
     private fun leaveForeground() {
@@ -253,6 +310,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun stopWithoutTunnel() {
+        systemStarts.finished()
         destroySystemStartEngine()
         leaveForeground()
         stopSelf()
@@ -514,6 +572,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun handleActionStart(intent: Intent?): Int {
+        systemStarts.connectBegan()
         sessions.begin()
         disconnecting = false
         phase = Phase.CONNECTING
@@ -645,6 +704,7 @@ class GlitchVpnService : VpnService() {
         }
         ownerPfd = null
         tunFd = -1
+        systemStarts.connectEnded()
     }
 
     // Below 24 there is no default-network callback; the core's liveness
@@ -886,6 +946,7 @@ class GlitchVpnService : VpnService() {
 
     private fun handleActionFinalize(): Int {
         Log.i(TAG, "ACTION_FINALIZE received -> clearing state")
+        systemStarts.finished()
         sessions.end()
         stopFollowingDefaultNetwork()
         stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
