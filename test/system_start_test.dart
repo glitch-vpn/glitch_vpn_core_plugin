@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/services.dart';
@@ -86,6 +87,53 @@ void main() {
     await GlitchVpnCore.debugRunSystemStart();
 
     expect(calls, ['systemStart', 'initialize', 'declineSystemStart']);
+  });
+
+  test('a boot start reaches the handler as boot', () async {
+    systemStart = {'handle': handleOf(_recordingHandler), 'reason': 'boot'};
+
+    await GlitchVpnCore.debugRunSystemStart();
+
+    expect(_handledStarts, [VpnSystemStart.boot]);
+  });
+
+  test('a package replace reaches the handler as update', () async {
+    systemStart = {'handle': handleOf(_recordingHandler), 'reason': 'update'};
+
+    await GlitchVpnCore.debugRunSystemStart();
+
+    expect(_handledStarts, [VpnSystemStart.update]);
+  });
+
+  test('an unknown reason stays always-on', () async {
+    systemStart = {'handle': handleOf(_recordingHandler), 'reason': 'nope'};
+
+    await GlitchVpnCore.debugRunSystemStart();
+
+    expect(_handledStarts, [VpnSystemStart.alwaysOn]);
+  });
+
+  test('a missing or non-string reason stays always-on', () async {
+    systemStart = {'handle': handleOf(_recordingHandler)};
+    await GlitchVpnCore.debugRunSystemStart();
+    systemStart = {'handle': handleOf(_recordingHandler), 'reason': ''};
+    await GlitchVpnCore.debugRunSystemStart();
+    systemStart = {'handle': handleOf(_recordingHandler), 'reason': 3};
+    await GlitchVpnCore.debugRunSystemStart();
+
+    expect(_handledStarts, [
+      VpnSystemStart.alwaysOn,
+      VpnSystemStart.alwaysOn,
+      VpnSystemStart.alwaysOn,
+    ]);
+  });
+
+  test('off Android the system-start switch stays off', () async {
+    expect(Platform.isAndroid, isFalse);
+    expect(await GlitchVpnCore.startWithSystem(), isFalse);
+    await GlitchVpnCore.setStartWithSystem(true);
+    expect(calls, isEmpty);
+    expect(await GlitchVpnCore.startWithSystem(), isFalse);
   });
 
   test('declines when the native side cannot answer', () async {

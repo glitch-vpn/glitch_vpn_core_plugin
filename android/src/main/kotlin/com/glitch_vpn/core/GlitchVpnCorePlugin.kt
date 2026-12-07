@@ -1,6 +1,7 @@
 package com.glitch_vpn.core
 
 import android.app.Activity
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -231,6 +232,21 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 result.success(true)
             }
 
+            "setStartWithSystem" -> {
+                val ctx = appContext ?: run { result.success(false); return }
+                val enabled = call.argument<Boolean>("enabled") == true
+                if (!SystemStartComponents.setEnabled(ctx, enabled)) {
+                    result.error("START_WITH_SYSTEM", "Could not set the receivers", null)
+                    return
+                }
+                result.success(true)
+            }
+
+            "startWithSystem" -> {
+                val ctx = appContext ?: run { result.success(false); return }
+                result.success(SystemStartComponents.enabled(ctx))
+            }
+
             "systemStart" -> {
                 val ctx = appContext ?: run { result.success(null); return }
                 result.success(hashMapOf(
@@ -355,15 +371,22 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 }
             }
 
-            "isBatteryOptimized" -> {
-                val ctx = appContext
-                if (ctx == null) {
-                    result.success(true) // assume optimized if no context
-                    return
+            "batteryState" -> {
+                val ctx = appContext ?: run { result.success(null); return }
+                result.success(readBatteryState(ctx))
+            }
+
+            "vpnPermissionGranted" -> {
+                val ctx = appContext ?: run { result.success(null); return }
+                // prepare() returns null when consent is already granted. It
+                // does not show a dialog; a non-null result would be that dialog.
+                val granted = try {
+                    VpnService.prepare(ctx) == null
+                } catch (t: Throwable) {
+                    Log.w(TAG, "vpn permission: ${t.message}")
+                    null
                 }
-                val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                val ignoring = pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
-                result.success(!ignoring) // true = still optimized (bad), false = exempted (good)
+                result.success(granted)
             }
 
             "requestVpnPermission" -> {
@@ -403,6 +426,22 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             }
 
             else -> result.notImplemented()
+        }
+    }
+
+    // Exemption first, then Android 9's background restriction, otherwise the
+    // ordinary bucket. Below API 28 the restriction flag does not exist.
+    private fun readBatteryState(ctx: Context): String? {
+        return try {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val ignoring = pm?.isIgnoringBatteryOptimizations(ctx.packageName) == true
+            val restricted = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                (ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager)
+                    ?.isBackgroundRestricted == true
+            BatteryLimit.of(ignoring, restricted)
+        } catch (t: Throwable) {
+            Log.w(TAG, "battery state: ${t.message}")
+            null
         }
     }
 

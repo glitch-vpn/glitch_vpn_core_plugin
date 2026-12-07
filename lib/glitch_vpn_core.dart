@@ -123,11 +123,46 @@ enum VpnEngine { xray, mihomo }
 
 /// Why Android started the tunnel with no app session behind it.
 enum VpnSystemStart {
-  /// Always-on: at boot, when switched on, or after the app was updated.
+  /// The system's always-on VPN started the service.
   alwaysOn,
 
-  /// A restart after the app's process died with the tunnel up.
+  /// The process died with the tunnel up and Android restarted the service.
   restart,
+
+  /// Boot completed, after the first unlock.
+  boot,
+
+  /// The package was replaced.
+  update,
+}
+
+/// How Android is limiting this app in the background.
+///
+/// Off Android there is no such limit, and [GlitchVpnCore.batteryState]
+/// answers [unrestricted].
+enum VpnBatteryState {
+  /// Exempt from battery optimizations.
+  unrestricted,
+
+  /// Held in the background (Android 9 and later).
+  restricted,
+
+  /// Subject to the usual battery optimizations.
+  optimized;
+
+  /// Null unless [raw] is `unrestricted`, `restricted` or `optimized`.
+  static VpnBatteryState? tryParse(Object? raw) {
+    switch (raw) {
+      case 'unrestricted':
+        return VpnBatteryState.unrestricted;
+      case 'restricted':
+        return VpnBatteryState.restricted;
+      case 'optimized':
+        return VpnBatteryState.optimized;
+      default:
+        return null;
+    }
+  }
 }
 
 /// Android's always-on VPN setting for this app (Android 10 and later).
@@ -775,8 +810,8 @@ class GlitchVpnCore {
   }
 
   /// Android: [handler] runs when the system starts the tunnel with no app
-  /// session behind it — always-on, at boot or when switched on, or a restart
-  /// after the app's process died. It runs after [initialize], in the UI's
+  /// session behind it — always-on, boot after unlock, a replaced package, or
+  /// a restart after the app's process died. It runs after [initialize], in the UI's
   /// isolate when one is up and otherwise in a fresh background isolate with
   /// none of the UI's state: it calls [configure] and
   /// [registerDisconnectPressedHandler] itself if it needs them. It awaits
@@ -806,6 +841,25 @@ class GlitchVpnCore {
     await _ch.invokeMethod('registerSystemStartHandler', {'handle': handle});
   }
 
+  /// Enables or disables the boot and package-replace receivers together.
+  /// Off Android there are none, so this does nothing. The receivers stay
+  /// disabled until an app turns them on.
+  static Future<void> setStartWithSystem(bool enabled) async {
+    if (!Platform.isAndroid) return;
+    await _ch.invokeMethod('setStartWithSystem', {'enabled': enabled});
+  }
+
+  /// Whether boot and package-replace starts are enabled. Off Android, false.
+  /// A failed read is false.
+  static Future<bool> startWithSystem() async {
+    if (!Platform.isAndroid) return false;
+    try {
+      return await _ch.invokeMethod<bool>('startWithSystem') ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// Android's always-on setting for this app, read from the running tunnel
   /// service: null when no tunnel runs, below Android 10, or off Android.
   static Future<VpnAlwaysOn?> alwaysOn() async {
@@ -814,6 +868,21 @@ class GlitchVpnCore {
       return VpnAlwaysOn.tryParse(await _ch.invokeMethod('alwaysOn'));
     } catch (_) {
       return null;
+    }
+  }
+
+  // An unknown reason stays always-on: that was every start other than a
+  // sticky restart before boot and package-replace existed.
+  static VpnSystemStart _systemStartFromReason(Object? reason) {
+    switch (reason) {
+      case 'restart':
+        return VpnSystemStart.restart;
+      case 'boot':
+        return VpnSystemStart.boot;
+      case 'update':
+        return VpnSystemStart.update;
+      default:
+        return VpnSystemStart.alwaysOn;
     }
   }
 
@@ -832,9 +901,7 @@ class GlitchVpnCore {
             CallbackHandle.fromRawHandle(handle),
           )
         : null;
-    final start = info?['reason'] == 'restart'
-        ? VpnSystemStart.restart
-        : VpnSystemStart.alwaysOn;
+    final start = _systemStartFromReason(info?['reason']);
     if (handler is Future<void> Function(VpnSystemStart)) {
       try {
         await initializeEngine();
@@ -1004,14 +1071,16 @@ class GlitchVpnCore {
     }
   }
 
-  /// true = battery-optimized (bad for VPN).
-  static Future<bool> isBatteryOptimized() async {
-    if (!Platform.isAndroid) return false;
+  /// This app's battery limit.
+  ///
+  /// Off Android, [VpnBatteryState.unrestricted]. Null when Android's answer
+  /// is missing or not one of the three states.
+  static Future<VpnBatteryState?> batteryState() async {
+    if (!Platform.isAndroid) return VpnBatteryState.unrestricted;
     try {
-      final result = await _ch.invokeMethod<bool>('isBatteryOptimized');
-      return result ?? true;
+      return VpnBatteryState.tryParse(await _ch.invokeMethod('batteryState'));
     } catch (_) {
-      return false;
+      return null;
     }
   }
 
@@ -1026,6 +1095,27 @@ class GlitchVpnCore {
       return false;
     }
   }
+
+  /// True when the app may open a VPN tunnel without asking.
+  ///
+  /// On Android, `VpnService.prepare` returned null and no dialog was shown.
+  /// Off Android there is no such consent, so this is true. Null when
+  /// Android's answer is missing or not a bool.
+  static Future<bool?> vpnPermissionGranted() async {
+    if (!Platform.isAndroid) return true;
+    try {
+      return parseVpnPermissionGranted(
+        await _ch.invokeMethod('vpnPermissionGranted'),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Null unless [raw] is a bool.
+  @visibleForTesting
+  static bool? parseVpnPermissionGranted(Object? raw) =>
+      raw is bool ? raw : null;
 
   static Future<bool> requestVpnPermission() async {
     if (!Platform.isAndroid) return true;
