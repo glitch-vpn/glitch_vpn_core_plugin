@@ -8,6 +8,8 @@ import android.content.pm.PackageManager
 import android.util.Log
 import androidx.core.content.ContextCompat
 
+private const val RECEIVER_TAG = "SystemStartReceivers"
+
 /**
  * Disabled until the app turns start-with-system on. Not direct-boot aware:
  * the keystore stays locked until the first unlock, so the manifest listens
@@ -30,9 +32,18 @@ class PackageReplacedReceiver : BroadcastReceiver() {
 
 // BOOT_COMPLETED and MY_PACKAGE_REPLACED each exempt one foreground start.
 // Before Android 8 there is no startForegroundService; ContextCompat falls back.
+// A refused start throws out of onReceive and kills the process: that is
+// ForegroundServiceStartNotAllowedException (an IllegalStateException) or a
+// SecurityException.
 private fun startForegroundSystemStart(context: Context, action: String) {
     val intent = Intent(context, GlitchVpnService::class.java).apply { this.action = action }
-    ContextCompat.startForegroundService(context, intent)
+    try {
+        ContextCompat.startForegroundService(context, intent)
+    } catch (e: IllegalStateException) {
+        Log.w(RECEIVER_TAG, "system start refused: ${e.message}")
+    } catch (e: SecurityException) {
+        Log.w(RECEIVER_TAG, "system start refused: ${e.message}")
+    }
 }
 
 internal object SystemStartComponents {
