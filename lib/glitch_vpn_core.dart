@@ -843,7 +843,7 @@ class GlitchVpnCore {
 
   /// Enables or disables the boot and package-replace receivers together.
   /// Off Android there are none, so this does nothing. The receivers stay
-  /// disabled until an app turns them on.
+  /// disabled until an app turns them on. On Android a failure throws.
   static Future<void> setStartWithSystem(bool enabled) async {
     if (!Platform.isAndroid) return;
     await _ch.invokeMethod('setStartWithSystem', {'enabled': enabled});
@@ -871,8 +871,9 @@ class GlitchVpnCore {
     }
   }
 
-  // An unknown reason stays always-on: that was every start other than a
-  // sticky restart before boot and package-replace existed.
+  // An unknown reason is treated as always-on: the handler must not throw
+  // on a reason this version does not name, or the service stays up with
+  // no decision.
   static VpnSystemStart _systemStartFromReason(Object? reason) {
     switch (reason) {
       case 'restart':
@@ -1096,11 +1097,11 @@ class GlitchVpnCore {
     }
   }
 
-  /// True when the app may open a VPN tunnel without asking.
+  /// True when this app may open a VPN tunnel without asking.
   ///
-  /// On Android, `VpnService.prepare` returned null and no dialog was shown.
-  /// Off Android there is no such consent, so this is true. Null when
-  /// Android's answer is missing or not a bool.
+  /// On Android, the app op `android:activate_vpn` is allowed for this
+  /// package. Off Android there is no such consent, so this is true. Null
+  /// when the op cannot be read.
   static Future<bool?> vpnPermissionGranted() async {
     if (!Platform.isAndroid) return true;
     try {

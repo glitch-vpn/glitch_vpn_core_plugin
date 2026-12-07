@@ -165,10 +165,12 @@ else the app fetches meanwhile, such as a subscription refresh.
 The whole app package is excluded from the VPN, so in-app HTTP does not
 traverse the tunnel — this is why the exit IP is resolved core-side.
 
-Android also starts the tunnel by itself: always-on (at boot, when the user
-switches it on, after an app update) and a restart after the app's process
-died. No app session asked for that tunnel, so the plugin hands it to the
-handler the app registered, which reconnects or declines:
+Android also starts the tunnel by itself. Always-on starts it when the user
+switches it on, and Android restarts the service after the process dies.
+Boot, after the first unlock, and a replaced package start it when the app
+has turned start-with-system on. No app session asked for that tunnel, so
+the plugin hands it to the handler the app registered, which reconnects or
+declines:
 
 ```dart
 @pragma('vm:entry-point')
@@ -184,12 +186,25 @@ Future<void> onSystemStart(VpnSystemStart start) async {
 await GlitchVpnCore.registerSystemStartHandler(onSystemStart);   // once, at startup
 ```
 
-The handler runs in the UI's isolate when one is up, and otherwise in a fresh
-one with none of the UI's state, so it calls `configure()` itself. With no
-handler registered, or one that returns without connecting, the service stops
-instead of holding a tunnel with no engine behind it.
+`start` is `alwaysOn`, `restart`, `boot` or `update`. An unknown reason is
+always-on. The handler runs in the UI's isolate when one is up, and
+otherwise in a fresh one with none of the UI's state, so it calls
+`configure()` itself. With no handler registered, or one that returns
+without connecting, the service stops instead of holding a tunnel with no
+engine behind it.
+
+Boot and package-replace stay off until the app enables them.
+`setStartWithSystem` turns both receivers on or off, and throws when it
+cannot. `startWithSystem` is whether both are enabled. Off Android the
+switch does nothing and the read is false.
 `GlitchVpnCore.alwaysOn()` reads the always-on and lockdown switches while a
 tunnel runs.
+
+`vpnPermissionGranted` is whether this app may open a tunnel without asking:
+true, false, or null when the op cannot be read. `requestVpnPermission`
+shows the consent dialog. `batteryState` is `unrestricted`, `restricted` or
+`optimized`, or null when Android does not answer. Off Android the
+permission read is true and the battery state is unrestricted.
 
 **Windows.** TUN mode needs elevation. `ensureAdmin()` first looks for the
 `GlitchVpnCore` system service that the core release ships: with it installed,

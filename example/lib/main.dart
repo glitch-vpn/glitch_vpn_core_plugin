@@ -110,13 +110,13 @@ const _notificationTextsDe = VpnNotificationTexts(
   ),
 );
 
+final exampleLastSystemStart = ValueNotifier<VpnSystemStart?>(null);
+
 // Runs when Android starts the tunnel with no app session (always-on, boot,
 // a replaced package, or a restart after the process died). An app connects
 // to the user's last selection here; the example keeps none, so it reconnects
 // to its sample in direct-all, which keeps the device online behind a
 // placeholder server.
-final exampleLastSystemStart = ValueNotifier<VpnSystemStart?>(null);
-
 @pragma('vm:entry-point')
 Future<void> exampleSystemStart(VpnSystemStart start) async {
   exampleLastSystemStart.value = start;
@@ -359,7 +359,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
       case false:
         return 'VPN consent: not granted';
       case null:
-        return 'VPN consent: unknown';
+        return "VPN consent: can't be checked";
     }
   }
 
