@@ -1100,8 +1100,9 @@ class GlitchVpnCore {
   /// True when this app may open a VPN tunnel without asking.
   ///
   /// On Android, the app op `android:activate_vpn` is allowed for this
-  /// package. Off Android there is no such consent, so this is true. Null
-  /// when the op cannot be read.
+  /// package; any other mode, a refused read's `MODE_ERRORED` included, is
+  /// false. Off Android there is no such consent, so this is true. Null when
+  /// the system does not know the op.
   static Future<bool?> vpnPermissionGranted() async {
     if (!Platform.isAndroid) return true;
     try {
