@@ -15,6 +15,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
     <application>
@@ -31,6 +32,27 @@
                 <action android:name="android.net.VpnService" />
             </intent-filter>
         </service>
+        <!-- Off until setStartWithSystem. Not direct-boot aware: the keystore
+             stays locked until the first unlock, so this is BOOT_COMPLETED
+             and not LOCKED_BOOT_COMPLETED. exported is true because Android
+             delivers that action as an implicit broadcast. -->
+        <receiver
+            android:name=".BootCompletedReceiver"
+            android:enabled="false"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+        <!-- Same switch. exported is false: only the system sends this. -->
+        <receiver
+            android:name=".PackageReplacedReceiver"
+            android:enabled="false"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
     </application>
 
     <!-- Package visibility: declare we query installed launchable apps for split tunneling UI -->

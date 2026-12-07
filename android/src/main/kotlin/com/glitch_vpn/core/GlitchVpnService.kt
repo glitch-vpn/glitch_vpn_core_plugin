@@ -75,7 +75,7 @@ class GlitchVpnService : VpnService() {
         // the next instance's calls too, rather than parking a thread each.
         private val coreCalls = CoreCallThread()
 
-        /** Why the system started the service: "alwaysOn" or "restart". */
+        /** Why the system started the service: "alwaysOn", "restart", "boot" or "update". */
         @Volatile var systemStartReason: String? = null
             private set
 
@@ -183,16 +183,25 @@ class GlitchVpnService : VpnService() {
             ACTION_UPDATE     -> handleActionUpdate(intent)
             ACTION_START      -> handleActionStart(intent)
             ACTION_SYSTEM_START_DECLINED -> handleSystemStartDeclined()
-            // The system's own start (always-on, android.net.VpnService) or a
-            // sticky restart after the process died (null intent): no session
-            // was asked for, and no engine is running in this process.
-            else              -> handleSystemStart(if (intent == null) "restart" else "alwaysOn")
+            // Not one of the session actions. A null intent is a sticky
+            // restart; boot and package-replace are the receivers; the rest
+            // (always-on, android.net.VpnService) stays always-on.
+            else -> handleSystemStart(SystemStarts.systemStartReason(action, intent != null))
         }
     }
 
     private fun handleSystemStart(reason: String): Int {
         if (ownerPfd != null) {
             Log.i(TAG, "System start over a live tunnel: nothing to do")
+            // A receiver's startForegroundService still has to reach
+            // startForeground, or the system kills the process for missing it.
+            if (SystemStarts.fromReceiver(reason)) {
+                try {
+                    startAsForeground()
+                } catch (t: Throwable) {
+                    Log.w(TAG, "System start could not go foreground: ${t.message}")
+                }
+            }
             return Service.START_STICKY
         }
         val session = sessions.begin()
