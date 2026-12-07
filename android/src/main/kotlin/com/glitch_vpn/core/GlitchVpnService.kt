@@ -664,12 +664,14 @@ class GlitchVpnService : VpnService() {
                 }
             },
         )
-        // Reports arrive on the connectivity thread and are handled on the main
-        // thread, where every stop runs. A report posted before its callback
-        // was unregistered belongs to a tunnel that is gone, and is dropped.
+        // Reports are handled on the main thread, where every stop runs, in the
+        // order they arrive; below Android 8 they arrive on the connectivity
+        // thread and are posted over. A report from a callback since
+        // unregistered belongs to a tunnel that is gone, and is dropped.
         val callback = object : ConnectivityManager.NetworkCallback() {
             private fun onMain(report: () -> Unit) {
-                mainHandler.post { if (defaultNetworkCallback === this) report() }
+                val current = { if (defaultNetworkCallback === this) report() }
+                if (Looper.myLooper() === mainHandler.looper) current() else mainHandler.post { current() }
             }
 
             // A new default network always arrives here first; capability and
@@ -681,6 +683,14 @@ class GlitchVpnService : VpnService() {
             override fun onLost(network: Network) {
                 onMain { onDefaultNetworkLost(network) }
             }
+
+            // A request the system cannot keep is released on its side.
+            override fun onUnavailable() {
+                onMain {
+                    Log.w(TAG, "network beneath the tunnel unavailable: no longer followed")
+                    stopFollowingDefaultNetwork()
+                }
+            }
         }
         val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
         if (cm == null) {
@@ -688,8 +698,8 @@ class GlitchVpnService : VpnService() {
             return
         }
         // From Android 9 the default-network callback hands a VPN app its own
-        // VPN, even when its process is outside the tunnel (measured on a
-        // Pixel 9): a request that leaves VPNs out names the network beneath.
+        // VPN, even when its process is outside the tunnel: a request that
+        // leaves VPNs out names the network beneath.
         val beneath = NetworkRequest.Builder()
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
@@ -700,7 +710,9 @@ class GlitchVpnService : VpnService() {
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ->
                     cm.registerBestMatchingNetworkCallback(beneath, callback, mainHandler)
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ->
-                    cm.requestNetwork(beneath, callback)
+                    cm.requestNetwork(beneath, callback, mainHandler)
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.O ->
+                    cm.registerDefaultNetworkCallback(callback, mainHandler)
                 else -> cm.registerDefaultNetworkCallback(callback)
             }
         } catch (t: Throwable) {
