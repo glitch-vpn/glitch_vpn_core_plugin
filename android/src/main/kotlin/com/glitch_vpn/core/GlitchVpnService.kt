@@ -149,9 +149,14 @@ class GlitchVpnService : VpnService() {
     private external fun nativeEngineTraffic(): String
 
     // Direct, not through coreCalls: callIfIdle drops a call that overlaps
-    // another, and a reset must not be dropped. Returns at once, and does
-    // nothing when no session is running.
-    private external fun nativeEngineResetConnections()
+    // another, and a notice must not be dropped. Returns at once. A reset
+    // does nothing when no session is running.
+    private external fun nativeEngineUnderlyingNetwork(
+        transport: Int,
+        networkId: Long,
+        notice: Int,
+        reset: Int,
+    )
 
     // This app's bytes on the network when the tunnel came up.
     private var uidRxAtStart = TrafficStats.UNSUPPORTED.toLong()
@@ -757,12 +762,14 @@ class GlitchVpnService : VpnService() {
                 val cancel: () -> Unit = { mainHandler.removeCallbacks(posted) }
                 cancel
             },
-            reset = {
-                try {
-                    nativeEngineResetConnections()
-                } catch (t: Throwable) {
-                    Log.w(TAG, "engine connection reset failed: ${t.message}")
-                }
+            reset = { network ->
+                notifyUnderlying(NetworkFollowEvent.Reset(networkHandleOf(network), transportOf(network)).toCoreCall())
+            },
+            trace = { notice, network ->
+                notifyUnderlying(NetworkFollowEvent.Trace(notice, networkHandleOf(network)).toCoreCall())
+            },
+            onChange = { network ->
+                notifyUnderlying(NetworkFollowEvent.Change(networkHandleOf(network), transportOf(network)).toCoreCall())
             },
         )
         // Reports are handled on the main thread, where every stop runs, in the
@@ -831,9 +838,36 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun onDefaultNetworkLost(network: Network) {
-        if (networkFollow?.onLost(network) != UnderlyingNetworks.Clear) return
+        val call = lossNotice(networkFollow?.onLost(network), networkHandleOf(network)) ?: return
         followedNetwork = null
         applyUnderlyingNetworks(null)
+        notifyUnderlying(call)
+    }
+
+    private fun notifyUnderlying(call: UnderlyingCall) {
+        try {
+            nativeEngineUnderlyingNetwork(call.transport, call.networkId, call.notice, call.exportReset())
+        } catch (t: Throwable) {
+            Log.w(TAG, "underlying network notice failed: ${t.message}")
+        }
+    }
+
+    private fun networkHandleOf(network: Network): Long {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return 0L
+        return network.networkHandle
+    }
+
+    // A failed read names no transport, same as null capabilities. The reset
+    // still runs.
+    private fun transportOf(network: Network): UnderlyingTransport? {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return null
+        val caps = try {
+            cm.getNetworkCapabilities(network)
+        } catch (t: Throwable) {
+            Log.w(TAG, "network capabilities failed: ${t.message}")
+            return null
+        } ?: return null
+        return underlyingTransport { caps.hasTransport(it) }
     }
 
     private fun applyUnderlyingNetworks(networks: Array<Network>?) {

@@ -2,6 +2,7 @@ package com.glitch_vpn.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 internal class DefaultNetworkFollowTest {
@@ -33,10 +34,17 @@ internal class DefaultNetworkFollowTest {
             now = target
         }
 
-        fun follow(debounceMs: Long = 1_000L) = DefaultNetworkFollow<String>(
+        fun follow(
+            debounceMs: Long = 1_000L,
+            onReset: (String) -> Unit = { _ -> resets += now },
+            onTrace: (UnderlyingNotice, String) -> Unit = { _, _ -> },
+            onChange: (String) -> Unit = { _ -> },
+        ) = DefaultNetworkFollow(
             debounceMs = debounceMs,
             schedule = schedule,
-            reset = { resets += now },
+            reset = onReset,
+            trace = onTrace,
+            onChange = onChange,
         )
     }
 
@@ -157,5 +165,163 @@ internal class DefaultNetworkFollowTest {
         assertEquals(UnderlyingNetworks.Set, follow.onDefault("wifi"))
         clock.advance(1_000)
         assertEquals(listOf(11_400L), clock.resets)
+    }
+
+    @Test
+    fun aChangeNamesTheNetworkItResetsAndTracesTheWait() {
+        val clock = FakeScheduler()
+        val traces = mutableListOf<Pair<UnderlyingNotice, String>>()
+        val resetNetworks = mutableListOf<String>()
+        val follow = clock.follow(
+            onReset = { network ->
+                clock.resets += clock.now
+                resetNetworks += network
+            },
+            onTrace = { notice, network -> traces += notice to network },
+        )
+        assertEquals(UnderlyingNetworks.Set, follow.onDefault("wifi"))
+        assertTrue(traces.isEmpty())
+        assertEquals(UnderlyingNetworks.Set, follow.onDefault("cell"))
+        assertEquals(listOf(UnderlyingNotice.Deferred to "cell"), traces)
+        clock.advance(1_000)
+        assertEquals(listOf("cell"), resetNetworks)
+        assertEquals(listOf(UnderlyingNotice.Deferred to "cell"), traces)
+    }
+
+    @Test
+    fun aNewerChangeCancelsTheDeferredReset() {
+        val clock = FakeScheduler()
+        val traces = mutableListOf<Pair<UnderlyingNotice, String>>()
+        val follow = clock.follow(onTrace = { notice, network -> traces += notice to network })
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        follow.onDefault("ethernet")
+        assertEquals(
+            listOf(
+                UnderlyingNotice.Deferred to "cell",
+                UnderlyingNotice.Cancelled to "cell",
+                UnderlyingNotice.Deferred to "ethernet",
+            ),
+            traces,
+        )
+        clock.advance(1_000)
+        assertEquals(listOf(1_000L), clock.resets)
+    }
+
+    @Test
+    fun losingTheNetworkCancelsTheDeferredReset() {
+        val clock = FakeScheduler()
+        val traces = mutableListOf<Pair<UnderlyingNotice, String>>()
+        val follow = clock.follow(onTrace = { notice, network -> traces += notice to network })
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        assertEquals(UnderlyingNetworks.Clear, follow.onLost("cell"))
+        assertEquals(
+            listOf(
+                UnderlyingNotice.Deferred to "cell",
+                UnderlyingNotice.Cancelled to "cell",
+            ),
+            traces,
+        )
+        clock.advance(5_000)
+        assertTrue(clock.resets.isEmpty())
+    }
+
+    @Test
+    fun stopReportsThePendingNetworkAndDoesNotReset() {
+        val clock = FakeScheduler()
+        val traces = mutableListOf<Pair<UnderlyingNotice, String>>()
+        val changes = mutableListOf<String>()
+        val follow = clock.follow(
+            onTrace = { notice, network -> traces += notice to network },
+            onChange = { changes += it },
+        )
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        clock.advance(400)
+        follow.stop()
+        assertEquals(
+            listOf(
+                UnderlyingNotice.Deferred to "cell",
+                UnderlyingNotice.Cancelled to "cell",
+            ),
+            traces,
+        )
+        assertEquals(listOf("cell"), changes)
+        clock.advance(10_000)
+        assertTrue(clock.resets.isEmpty())
+    }
+
+    @Test
+    fun aReplacedEngineReportsThePendingNetworkAndDoesNotReset() {
+        val clock = FakeScheduler()
+        val traces = mutableListOf<Pair<UnderlyingNotice, String>>()
+        val changes = mutableListOf<String>()
+        val follow = clock.follow(
+            onTrace = { notice, network -> traces += notice to network },
+            onChange = { changes += it },
+        )
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        clock.advance(400)
+        follow.engineReplaced()
+        assertEquals(
+            listOf(
+                UnderlyingNotice.Deferred to "cell",
+                UnderlyingNotice.Cancelled to "cell",
+            ),
+            traces,
+        )
+        assertEquals(listOf("cell"), changes)
+        clock.advance(10_000)
+        assertTrue(clock.resets.isEmpty())
+    }
+
+    @Test
+    fun aNewerChangeDoesNotReportTheDroppedReset() {
+        val clock = FakeScheduler()
+        val changes = mutableListOf<String>()
+        val follow = clock.follow(onChange = { changes += it })
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        follow.onDefault("ethernet")
+        assertTrue(changes.isEmpty())
+        clock.advance(1_000)
+        assertEquals(listOf(1_000L), clock.resets)
+        assertTrue(changes.isEmpty())
+    }
+
+    @Test
+    fun losingTheNetworkDoesNotReportTheDroppedReset() {
+        val clock = FakeScheduler()
+        val changes = mutableListOf<String>()
+        val follow = clock.follow(onChange = { changes += it })
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        assertEquals(UnderlyingNetworks.Clear, follow.onLost("cell"))
+        assertTrue(changes.isEmpty())
+    }
+
+    @Test
+    fun theFirstNetworkIsNotReportedWhenNothingIsPending() {
+        val clock = FakeScheduler()
+        val changes = mutableListOf<String>()
+        val follow = clock.follow(onChange = { changes += it })
+        follow.onDefault("wifi")
+        follow.engineReplaced()
+        follow.stop()
+        assertTrue(changes.isEmpty())
+    }
+
+    @Test
+    fun aLossSendsTheLostCallOnlyWhenTheFollowClears() {
+        val clock = FakeScheduler()
+        val follow = clock.follow()
+        follow.onDefault("wifi")
+        follow.onDefault("cell")
+        assertNull(lossNotice(follow.onLost("wifi"), 1L))
+        val call = lossNotice(follow.onLost("cell"), 2L)
+        assertEquals(NetworkFollowEvent.Lost(2L).toCoreCall(), call)
+        assertEquals(0, call!!.exportReset())
     }
 }

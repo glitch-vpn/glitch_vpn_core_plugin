@@ -9,7 +9,7 @@ headers:
 functions:
   exclude:
     - glitchEngineTraffic
-    - glitchEngineResetConnections
+    - glitchEngineUnderlyingNetwork
     - 'Java_.*'
     - '_GoString.*'
 typedefs:
