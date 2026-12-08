@@ -2,28 +2,81 @@ package com.glitch_vpn.core
 
 import kotlin.test.Test
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 internal class HeadlessDisconnectTest {
     @Test
     fun aSecondDisconnectIsSkippedWhileTheFirstIsOpen() {
         val disconnect = HeadlessDisconnect()
-        assertTrue(disconnect.begin())
-        assertFalse(disconnect.begin())
+        assertNotNull(disconnect.begin())
+        assertNull(disconnect.begin())
     }
 
     @Test
     fun aSecondDisconnectStartsOnceTheFirstHasFinished() {
         val disconnect = HeadlessDisconnect()
-        assertTrue(disconnect.begin())
+        assertNotNull(disconnect.begin())
         disconnect.finished()
-        assertTrue(disconnect.begin())
+        assertNotNull(disconnect.begin())
     }
 
     @Test
     fun finishingWithNoneOpenStillAllowsTheNext() {
         val disconnect = HeadlessDisconnect()
         disconnect.finished()
-        assertTrue(disconnect.begin())
+        assertNotNull(disconnect.begin())
+    }
+
+    @Test
+    fun finalizeLeavesTheEngineAlive() {
+        val disconnect = HeadlessDisconnect()
+        val id = disconnect.begin()!!
+        disconnect.finished()
+        assertTrue(disconnect.alive(id))
+    }
+
+    @Test
+    fun theDoneSignalDestroysTheEngine() {
+        val disconnect = HeadlessDisconnect()
+        val id = disconnect.begin()!!
+        disconnect.done(id)
+        assertFalse(disconnect.alive(id))
+    }
+
+    @Test
+    fun theBackstopDestroysTheEngine() {
+        val disconnect = HeadlessDisconnect()
+        val id = disconnect.begin()!!
+        disconnect.backstop(id)
+        assertFalse(disconnect.alive(id))
+        assertNotNull(disconnect.begin())
+    }
+
+    @Test
+    fun aRequestAfterFinalizeIsNotSkipped() {
+        val disconnect = HeadlessDisconnect()
+        val first = disconnect.begin()!!
+        disconnect.finished()
+        val second = assertNotNull(disconnect.begin())
+        assertTrue(first != second)
+        assertTrue(disconnect.alive(first))
+        assertTrue(disconnect.alive(second))
+        disconnect.done(first)
+        assertFalse(disconnect.alive(first))
+        assertTrue(disconnect.alive(second))
+    }
+
+    @Test
+    fun anOlderBackstopDoesNotDropTheOpenRequest() {
+        val disconnect = HeadlessDisconnect()
+        val first = disconnect.begin()!!
+        disconnect.finished()
+        val second = disconnect.begin()!!
+        disconnect.backstop(first)
+        assertFalse(disconnect.alive(first))
+        assertTrue(disconnect.alive(second))
+        assertNull(disconnect.begin())
     }
 }

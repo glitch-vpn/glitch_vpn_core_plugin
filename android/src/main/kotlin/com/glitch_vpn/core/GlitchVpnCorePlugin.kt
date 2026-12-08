@@ -22,6 +22,7 @@ import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
@@ -127,11 +128,13 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         return out
     }
     private var instanceChannel: MethodChannel? = null
+    private var messenger: BinaryMessenger? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         if (appContext == null) {
             appContext = binding.applicationContext
         }
+        messenger = binding.binaryMessenger
         instanceChannel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
         instanceChannel?.setMethodCallHandler(this)
         attachedCount += 1
@@ -145,6 +148,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
         instanceChannel?.setMethodCallHandler(null)
         instanceChannel = null
+        messenger = null
         if (attachedCount == 0) {
             appContext = null
         }
@@ -243,6 +247,13 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             "disconnectPressedHandler" -> {
                 val ctx = appContext ?: run { result.success(null); return }
                 result.success(PluginPrefs.disconnectPressedHandle(ctx))
+            }
+
+            // The headless entry has returned. That is when its engine is destroyed.
+            "headlessDisconnectDone" -> {
+                val bound = messenger
+                if (bound != null) GlitchVpnService.onHeadlessDisconnectDone(bound)
+                result.success(true)
             }
 
             "setStartWithSystem" -> {

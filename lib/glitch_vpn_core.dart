@@ -962,8 +962,8 @@ class GlitchVpnCore {
   @visibleForTesting
   static bool debugPersistDisconnectHandler = false;
 
-  // Inside the service's 15 s destruction of the headless engine. Past that
-  // the engine is gone and a late fallback never reaches engineStop.
+  // Shorter than the service's 15 s backstop, so the fallback still runs
+  // on a live engine. The engine stays until the entry reports done.
   static const _disconnectHandlerLimit = Duration(seconds: 8);
 
   /// Tests shorten the wait so a hanging handler does not hold the suite.
@@ -1041,6 +1041,12 @@ class GlitchVpnCore {
   @visibleForTesting
   static Future<void> debugRunBackgroundDisconnect() =>
       _runBackgroundDisconnect();
+
+  static Future<void> _reportHeadlessDisconnectDone() async {
+    try {
+      await _ch.invokeMethod('headlessDisconnectDone');
+    } catch (_) {}
+  }
 
   /// A system-start isolate has no handler of its own. Tests drop the one
   /// this isolate registered so [onDisconnectPressed] reads the stored handle.
@@ -1442,6 +1448,7 @@ class GlitchVpnCore {
         );
         await _stopTunnelSilently();
         _activeTunnel = null;
+        _clearStopPending();
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
         // Let listeners react to the forced disconnected state.
         await Future.delayed(const Duration(milliseconds: 100));
@@ -1920,17 +1927,62 @@ class GlitchVpnCore {
   @visibleForTesting
   static int Function(String engine)? debugEngineStop;
 
+  // A stop the core never ends leaves the UI on Disconnecting. Past this,
+  // another disconnect() asks the service for the same finalize its stuck
+  // timer would, and does not send a second engineStop.
+  static const _stuckStopLimit = Duration(seconds: 10);
+
+  static DateTime? _stopPendingSince;
+
+  @visibleForTesting
+  static DateTime Function()? debugNow;
+
+  @visibleForTesting
+  static void debugResetStopClock() {
+    _stopPendingSince = null;
+    debugNow = null;
+  }
+
+  static DateTime _now() => (debugNow ?? DateTime.now)();
+
+  static void _noteStopPending() {
+    _stopPendingSince ??= _now();
+  }
+
+  static void _clearStopPending() {
+    _stopPendingSince = null;
+  }
+
+  static bool _stopPendingTooLong() {
+    final since = _stopPendingSince;
+    if (since == null) return false;
+    return _now().difference(since) > _stuckStopLimit;
+  }
+
+  static Future<void> _finalizeStuckStop() async {
+    await _stopTunnelSilently();
+    _activeTunnel = null;
+    _resetSessionChannels();
+    _clearStopPending();
+    VpnStatusChannel.instance.emit(VpnStatus.disconnected);
+  }
+
+  /// Stops the session. While a stop is already in progress, a later call
+  /// leaves that stop as it is. Once the stop has been pending for more than
+  /// 10 seconds, the call finalizes the tunnel so Disconnecting can clear.
   Future<void> disconnect() async {
     await _withTransitionLock(() async {
       final status = VpnStatusChannel.instance.value.status;
-      // A stop already submitted must not be sent again: a refusal of the
-      // second one would close the tunnel while the first is still closing.
-      if (status == VpnStatus.disconnected ||
-          status == VpnStatus.disconnecting) {
+      if (status == VpnStatus.disconnected) return;
+      if (status == VpnStatus.disconnecting) {
+        // A second engineStop can be refused and close the tunnel while the
+        // first stop is still closing.
+        if (_stopPendingTooLong()) await _finalizeStuckStop();
         return;
       }
 
       await _showNotificationPhase('disconnecting');
+      _stopPendingSince = _now();
       VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
 
       // `_activeTunnel` may be empty after UI restore.
@@ -1945,6 +1997,7 @@ class GlitchVpnCore {
       // stop's end will arrive to do the cleanup.
       final stop = debugEngineStop ?? GlitchVpnCoreFfi.instance.engineStop;
       if (engine.isEmpty || stop(engine) != 0) {
+        _clearStopPending();
         await _stopTunnelSilently();
         _activeTunnel = null;
         _resetSessionChannels();
@@ -2001,6 +2054,7 @@ class GlitchVpnCore {
         break;
 
       case GlitchVpnCoreFfiEventCode.engineConflictOtherCore:
+        _clearStopPending();
         VpnStatusChannel.instance.emit(
           VpnStatus.error,
           reason: reason ?? 'core conflict',
@@ -2012,12 +2066,14 @@ class GlitchVpnCore {
 
       case GlitchVpnCoreFfiEventCode.engineDisconnecting:
         if (curr != VpnStatus.error) {
+          if (curr != VpnStatus.disconnecting) _noteStopPending();
           VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
         }
         break;
 
       case GlitchVpnCoreFfiEventCode.engineDisconnected:
         // Keep ERROR status; only tear down the tunnel.
+        _clearStopPending();
         if (VpnStatusChannel.instance.value.status == VpnStatus.error) {
           await _stopTunnelSilently();
           _activeTunnel = null;
@@ -2040,6 +2096,7 @@ class GlitchVpnCore {
         break;
 
       case GlitchVpnCoreFfiEventCode.engineError:
+        _clearStopPending();
         VpnStatusChannel.instance.emit(VpnStatus.error, reason: reason);
         await _stopTunnelSilently();
         _activeTunnel = null;
@@ -2583,7 +2640,8 @@ Future<void> glitchVpnCoreSystemStart() async {
 
 /// Headless disconnect when no isolate is up. Runs the handler stored by
 /// [GlitchVpnCore.registerDisconnectPressedHandler]. If that leaves the
-/// session up, the plugin disconnects itself.
+/// session up, the plugin disconnects itself. The service destroys this
+/// engine when this function reports that it has returned.
 @pragma('vm:entry-point')
 Future<void> glitchVpnCoreBackgroundDisconnect() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -2593,7 +2651,11 @@ Future<void> glitchVpnCoreBackgroundDisconnect() async {
   try {
     DartPluginRegistrant.ensureInitialized();
   } catch (_) {}
-  await GlitchVpnCore._runBackgroundDisconnect();
+  try {
+    await GlitchVpnCore._runBackgroundDisconnect();
+  } finally {
+    await GlitchVpnCore._reportHeadlessDisconnectDone();
+  }
 }
 
 class AndroidAppInfo {

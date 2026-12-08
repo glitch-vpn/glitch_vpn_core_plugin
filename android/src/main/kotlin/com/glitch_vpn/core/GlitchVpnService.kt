@@ -28,6 +28,7 @@ import java.util.Locale
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
 class GlitchVpnService : VpnService() {
@@ -63,10 +64,11 @@ class GlitchVpnService : VpnService() {
         @Volatile var tunFd: Int = -1
         @Volatile private var ownerPfd: ParcelFileDescriptor? = null
         @Volatile private var finalized: Boolean = false
-        @Volatile private var headlessEngine: FlutterEngine? = null
         private val headlessDisconnect = HeadlessDisconnect()
         private val headlessHandler by lazy { Handler(Looper.getMainLooper()) }
-        private var headlessDisconnectTimeout: Runnable? = null
+        private val headlessEngines = HashMap<Int, FlutterEngine>()
+        private val headlessTimeouts = HashMap<Int, Runnable>()
+        private val headlessMessengers = HashMap<BinaryMessenger, Int>()
         // Runs the app's system-start handler and stays for the session it
         // starts: the tunnel it opened is torn down by that isolate's Dart.
         @Volatile private var systemStartEngine: FlutterEngine? = null
@@ -91,6 +93,24 @@ class GlitchVpnService : VpnService() {
 
         private fun channelOf(engine: FlutterEngine) =
             MethodChannel(engine.dartExecutor.binaryMessenger, GlitchVpnCorePlugin.CHANNEL_NAME)
+
+        /** The headless entry returned. Destroys the engine that reported it. */
+        fun onHeadlessDisconnectDone(messenger: BinaryMessenger) {
+            val id = headlessMessengers[messenger] ?: return
+            headlessHandler.post { destroyHeadlessEngine(id, fromBackstop = false) }
+        }
+
+        private fun destroyHeadlessEngine(id: Int, fromBackstop: Boolean) {
+            headlessTimeouts.remove(id)?.let { headlessHandler.removeCallbacks(it) }
+            val engine = headlessEngines.remove(id)
+            if (engine != null) {
+                headlessMessengers.remove(engine.dartExecutor.binaryMessenger)
+                try {
+                    engine.destroy()
+                } catch (_: Throwable) {}
+            }
+            if (fromBackstop) headlessDisconnect.backstop(id) else headlessDisconnect.done(id)
+        }
 
         /** The UI's engine is gone: the system-start isolate takes the core's events back. */
         fun onUiDetached() {
@@ -329,15 +349,22 @@ class GlitchVpnService : VpnService() {
 
     // Both headless entries live in the plugin's library. The engine registers
     // the app's plugins too, so a handler can read the app's own storage.
-    private fun startHeadlessEngine(entrypoint: String): FlutterEngine? {
+    // [beforeEntry] runs once the engine exists and before its Dart entry,
+    // so a done signal during that entry already has somewhere to land.
+    private fun startHeadlessEngine(
+        entrypoint: String,
+        beforeEntry: ((FlutterEngine) -> Unit)? = null,
+    ): FlutterEngine? {
         var engine: FlutterEngine? = null
         return try {
             val appCtx = applicationContext
             val loader = FlutterInjector.instance().flutterLoader()
             loader.startInitialization(appCtx)
             loader.ensureInitializationComplete(appCtx, null)
-            engine = FlutterEngine(appCtx)
-            engine.dartExecutor.executeDartEntrypoint(
+            val created = FlutterEngine(appCtx)
+            engine = created
+            beforeEntry?.invoke(created)
+            created.dartExecutor.executeDartEntrypoint(
                 DartExecutor.DartEntrypoint(
                     loader.findAppBundlePath(),
                     "package:glitch_vpn_core/glitch_vpn_core.dart",
@@ -910,34 +937,38 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun startHeadlessDisconnect() {
-        if (!headlessDisconnect.begin()) {
+        val id = headlessDisconnect.begin()
+        if (id == null) {
             Log.i(TAG, "Headless engine already running")
             return
         }
-        val engine = startHeadlessEngine("glitchVpnCoreBackgroundDisconnect")
+        // Finalize only opens the gate. This engine stays until its entry
+        // point reports done, so the handler can finish after the core's
+        // stop. A request that arrives while it is still up starts another;
+        // each one is destroyed by its own done signal or this timer.
+        val engine = startHeadlessEngine("glitchVpnCoreBackgroundDisconnect") {
+            holdHeadlessEngine(id, it)
+        }
         if (engine == null) {
-            headlessDisconnect.finished()
+            if (headlessEngines.containsKey(id)) {
+                destroyHeadlessEngine(id, fromBackstop = true)
+            } else {
+                headlessDisconnect.backstop(id)
+            }
             return
         }
-        headlessEngine = engine
-        // The 15 s timer is the backstop. Finalize releases the engine when
-        // the disconnect is done, so the next one is not skipped.
-        val timeout = Runnable { releaseHeadlessEngine() }
-        headlessDisconnectTimeout = timeout
+    }
+
+    private fun holdHeadlessEngine(id: Int, engine: FlutterEngine) {
+        headlessEngines[id] = engine
+        headlessMessengers[engine.dartExecutor.binaryMessenger] = id
+        val timeout = Runnable { destroyHeadlessEngine(id, fromBackstop = true) }
+        headlessTimeouts[id] = timeout
         headlessHandler.postDelayed(timeout, 15_000)
     }
 
-    private fun releaseHeadlessEngine() {
-        headlessDisconnectTimeout?.let { headlessHandler.removeCallbacks(it) }
-        headlessDisconnectTimeout = null
-        val engine = headlessEngine
-        headlessEngine = null
+    private fun markHeadlessDisconnectFinished() {
         headlessDisconnect.finished()
-        if (engine != null) {
-            try {
-                engine.destroy()
-            } catch (_: Throwable) {}
-        }
     }
 
     private fun handleActionUpdate(intent: Intent?): Int {
@@ -998,7 +1029,7 @@ class GlitchVpnService : VpnService() {
         } catch (_: Throwable) {}
         leaveForeground()
         destroySystemStartEngine()
-        releaseHeadlessEngine()
+        markHeadlessDisconnectFinished()
         stopSelf()
         return Service.START_NOT_STICKY
     }
@@ -1009,7 +1040,7 @@ class GlitchVpnService : VpnService() {
         if (instance == this) instance = null
         inForeground = false
         destroySystemStartEngine()
-        releaseHeadlessEngine()
+        markHeadlessDisconnectFinished()
         stopKeepAliveUpdates()
         Log.i(TAG, "onDestroy finalized=$finalized")
         if (!finalized) {

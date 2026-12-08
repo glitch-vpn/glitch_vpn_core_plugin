@@ -1,22 +1,45 @@
 package com.glitch_vpn.core
 
 /**
- * One headless disconnect at a time.
+ * One headless disconnect request at a time.
  *
- * [begin] is false while one is open, so a second request is not dropped
- * once [finished] has run. The service finishes it when the disconnect is
- * done and when it finalizes, not only when the engine's timer fires.
+ * [begin] is null while a request is open. [finished] ends that request and
+ * leaves its engine up, so the next one is not skipped and the handler can
+ * still be running. [done] and [backstop] are what drop an engine. A later
+ * request gets its own id; an older engine stays until its own [done] or
+ * [backstop].
  */
 internal class HeadlessDisconnect {
-    private var open = false
+    private var openId: Int? = null
+    private val alive = HashSet<Int>()
+    private var nextId = 0
 
-    fun begin(): Boolean {
-        if (open) return false
-        open = true
-        return true
+    fun begin(): Int? {
+        if (openId != null) return null
+        val id = ++nextId
+        openId = id
+        alive.add(id)
+        return id
     }
 
+    /** Finalize and onDestroy. The engine stays. */
     fun finished() {
-        open = false
+        openId = null
+    }
+
+    fun alive(id: Int): Boolean = alive.contains(id)
+
+    /** The entry point reported that it has returned. */
+    fun done(id: Int) {
+        alive.remove(id)
+    }
+
+    /**
+     * The 15 s backstop. Drops this engine, and a request that never
+     * finished does not stay open. A newer request's engine is left alone.
+     */
+    fun backstop(id: Int) {
+        alive.remove(id)
+        if (openId == id) openId = null
     }
 }
