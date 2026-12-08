@@ -165,6 +165,14 @@ else the app fetches meanwhile, such as a subscription refresh.
 The whole app package is excluded from the VPN, so in-app HTTP does not
 traverse the tunnel — this is why the exit IP is resolved core-side.
 
+`registerDisconnectPressedHandler` runs for the notification's Disconnect
+and when Android revokes the VPN. The handler should be a top-level or
+static function marked `@pragma('vm:entry-point')`: the plugin keeps its
+callback handle and calls it when no isolate is up, so the app can record
+that the user stopped the tunnel. A closure runs only in the isolate that
+registered it. The handler disconnects; with no handle stored, or if it
+throws, the plugin disconnects itself. Null clears the handle.
+
 Android also starts the tunnel by itself. Always-on starts it when the user
 switches it on, and Android restarts the service after the process dies.
 Boot, after the first unlock, and a replaced package start it when the app
