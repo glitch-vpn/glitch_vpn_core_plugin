@@ -257,21 +257,25 @@ void main() {
     },
   );
 
+  test('the entry point reports done only once the stop is reported', () async {
+    sessionUp();
+    storedHandles.add(handleOf(_orderedStop));
+
+    final entry = glitchVpnCoreBackgroundDisconnect();
+    for (var turn = 0; turn < 50 && !_steps.contains('handler'); turn++) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    expect(_steps, ['handler']);
+
+    VpnStatusChannel.instance.emit(VpnStatus.disconnected);
+    await entry;
+
+    expect(_steps, ['handler', 'done']);
+    expect(_disconnects, 0);
+  });
+
   test(
-    'the entry point reports done when the handler already stopped',
-    () async {
-      sessionUp();
-      storedHandles.add(handleOf(_orderedStop));
-
-      await glitchVpnCoreBackgroundDisconnect();
-
-      expect(_steps, ['handler', 'done']);
-      expect(_disconnects, 0);
-    },
-  );
-
-  test(
-    'a stop pending for more than 10s is finalized without a second engineStop',
+    'a stop pending longer than the stop report limit is finalized without a second engineStop',
     () async {
       var now = DateTime.utc(2026, 1, 1);
       GlitchVpnCore.debugNow = () => now;
