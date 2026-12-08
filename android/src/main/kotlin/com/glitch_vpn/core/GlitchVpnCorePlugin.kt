@@ -234,6 +234,17 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 result.success(true)
             }
 
+            "registerDisconnectPressedHandler" -> {
+                val ctx = appContext ?: run { result.success(false); return }
+                PluginPrefs.setDisconnectPressedHandle(ctx, call.argument<Number>("handle")?.toLong())
+                result.success(true)
+            }
+
+            "disconnectPressedHandler" -> {
+                val ctx = appContext ?: run { result.success(null); return }
+                result.success(PluginPrefs.disconnectPressedHandle(ctx))
+            }
+
             "setStartWithSystem" -> {
                 val ctx = appContext ?: run {
                     result.error("NO_CONTEXT", "Application context missing", null)

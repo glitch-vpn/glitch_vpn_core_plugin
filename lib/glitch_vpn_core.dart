@@ -935,12 +935,84 @@ class GlitchVpnCore {
   @visibleForTesting
   static Future<void> debugRunSystemStart() => _runSystemStart();
 
-  /// Native disconnect request (e.g. notification). Unset → plugin disconnects.
-  static void registerDisconnectPressedHandler(
+  /// Notification Disconnect, and Android revoking the VPN. [handler] runs in
+  /// the isolate that registered it. A top-level or static function marked
+  /// `@pragma('vm:entry-point')` is also stored and runs when no isolate is
+  /// up; a closure has no handle and runs only in that isolate. Null clears
+  /// the stored handle. The handler should disconnect; if it throws, or none
+  /// is stored for a headless request, the plugin disconnects itself.
+  static Future<void> registerDisconnectPressedHandler(
     Future<void> Function()? handler,
-  ) {
+  ) async {
     _onDisconnectPressedHandler = handler;
+    if (!Platform.isAndroid && !debugPersistDisconnectHandler) return;
+    final int? handle = handler == null
+        ? null
+        : PluginUtilities.getCallbackHandle(handler)?.toRawHandle();
+    await _ch.invokeMethod('registerDisconnectPressedHandler', {
+      'handle': handle,
+    });
   }
+
+  /// Desktop tests set this so [registerDisconnectPressedHandler] writes the
+  /// handle the Android service would keep.
+  @visibleForTesting
+  static bool debugPersistDisconnectHandler = false;
+
+  // The status channel starts at disconnected, and [disconnect] treats that
+  // as already done. initialize() reads the live engine first, so a handler
+  // that then disconnects actually stops it.
+  static Future<void> _runBackgroundDisconnect() async {
+    final initializeEngine = debugBackgroundDisconnectInitialize ?? initialize;
+    final disconnect = debugBackgroundDisconnect ?? instance.disconnect;
+    try {
+      await initializeEngine();
+    } catch (_) {}
+    final handler = await _storedDisconnectPressedHandler();
+    if (handler != null) {
+      try {
+        await handler();
+        return;
+      } catch (e) {
+        debugPrint(
+          'GlitchVpnCore: background disconnect handler failed: ${e.runtimeType}',
+        );
+      }
+    }
+    try {
+      await disconnect();
+    } catch (_) {}
+  }
+
+  static Future<Future<void> Function()?>
+  _storedDisconnectPressedHandler() async {
+    final Object? handle;
+    try {
+      handle = await _ch.invokeMethod('disconnectPressedHandler');
+    } catch (_) {
+      return null;
+    }
+    if (handle is! int) return null;
+    try {
+      final callback = PluginUtilities.getCallbackFromHandle(
+        CallbackHandle.fromRawHandle(handle),
+      );
+      if (callback is Future<void> Function()) return callback;
+    } catch (_) {}
+    return null;
+  }
+
+  /// Stand-ins for [initialize] and [disconnect] so the headless path runs
+  /// without the native library. Null calls the real function.
+  @visibleForTesting
+  static Future<void> Function()? debugBackgroundDisconnectInitialize;
+
+  @visibleForTesting
+  static Future<void> Function()? debugBackgroundDisconnect;
+
+  @visibleForTesting
+  static Future<void> debugRunBackgroundDisconnect() =>
+      _runBackgroundDisconnect();
 
   /// Preload native lib off the UI isolate.
   static Future<void> preloadNativeLibrary() async {
@@ -2466,14 +2538,18 @@ Future<void> glitchVpnCoreSystemStart() async {
   await GlitchVpnCore._runSystemStart();
 }
 
-/// Headless disconnect when the UI isn't running.
+/// Headless disconnect when no isolate is up. Runs the handler stored by
+/// [GlitchVpnCore.registerDisconnectPressedHandler], or disconnects itself
+/// when there is none.
 @pragma('vm:entry-point')
-void glitchVpnCoreBackgroundDisconnect() async {
+Future<void> glitchVpnCoreBackgroundDisconnect() async {
   WidgetsFlutterBinding.ensureInitialized();
+  // The handler reads the app's own storage. Registration failing must not
+  // skip the stop: the lookup then finds no handle and the plugin disconnects.
   try {
-    await GlitchVpnCore.initialize();
-    await GlitchVpnCore.instance.disconnect();
+    DartPluginRegistrant.ensureInitialized();
   } catch (_) {}
+  await GlitchVpnCore._runBackgroundDisconnect();
 }
 
 class AndroidAppInfo {
