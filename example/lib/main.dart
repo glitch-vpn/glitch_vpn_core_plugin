@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:glitch_vpn_core/glitch_vpn_core.dart';
 import 'package:glitch_vpn_core/vpn_status_channel.dart';
@@ -112,6 +113,12 @@ const _notificationTextsDe = VpnNotificationTexts(
 
 final exampleLastSystemStart = ValueNotifier<VpnSystemStart?>(null);
 
+// How many times the disconnect handler has run, including headless. The
+// page reads it back after the app is opened again.
+final exampleDisconnectRuns = ValueNotifier<int>(0);
+
+const _disconnectRunsKey = 'disconnect_handler_runs';
+
 // Runs when Android starts the tunnel with no app session (always-on, boot,
 // a replaced package, or a restart after the process died). An app connects
 // to the user's last selection here; the example keeps none, so it reconnects
@@ -128,6 +135,18 @@ Future<void> exampleSystemStart(VpnSystemStart start) async {
     notification: _notificationTexts,
     routing: const VpnRouting(mode: 'direct-all'),
   );
+}
+
+// The notification's Disconnect and a revoke call this. Top-level, so the
+// headless engine can run it when the UI isolate is gone.
+@pragma('vm:entry-point')
+Future<void> exampleDisconnectPressed() async {
+  final prefs = await SharedPreferences.getInstance();
+  final n = (prefs.getInt(_disconnectRunsKey) ?? 0) + 1;
+  await prefs.setInt(_disconnectRunsKey, n);
+  exampleDisconnectRuns.value = n;
+  debugPrint('disconnect handler: $n');
+  await GlitchVpnCore.instance.disconnect();
 }
 
 // The UI's isolate and a system start's own isolate both start from here.
@@ -274,6 +293,11 @@ class _CoreTestPageState extends State<CoreTestPage> {
     _configureCore();
     await GlitchVpnCore.initialize();
     await GlitchVpnCore.registerSystemStartHandler(exampleSystemStart);
+    await GlitchVpnCore.registerDisconnectPressedHandler(
+      exampleDisconnectPressed,
+    );
+    final prefs = await SharedPreferences.getInstance();
+    exampleDisconnectRuns.value = prefs.getInt(_disconnectRunsKey) ?? 0;
     await GlitchVpnCore.setLogsVerbosity(_verbosity);
 
     _logSub = GlitchVpnCore.instance.onLogsChanged.listen((log) {
@@ -880,6 +904,13 @@ class _CoreTestPageState extends State<CoreTestPage> {
             valueListenable: exampleLastSystemStart,
             builder: (context, start, _) => Text(
               'Last system start: ${start?.name ?? 'none'}',
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ),
+          ValueListenableBuilder<int>(
+            valueListenable: exampleDisconnectRuns,
+            builder: (context, n, _) => Text(
+              'Disconnect handler runs: $n',
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ),
