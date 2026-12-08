@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core.dart';
+import 'package:glitch_vpn_core/vpn_status_channel.dart';
 
 const _channel = MethodChannel('glitch_vpn_core');
 
@@ -11,17 +13,39 @@ var _handlerRan = false;
 var _initDone = false;
 var _sawInitBeforeHandler = false;
 var _disconnects = 0;
+var _engineStops = 0;
 
 @pragma('vm:entry-point')
 Future<void> _recordingDisconnect() async {
   _sawInitBeforeHandler = _initDone;
   _handlerRan = true;
+  VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
+}
+
+@pragma('vm:entry-point')
+Future<void> _idleDisconnect() async {
+  _handlerRan = true;
+}
+
+@pragma('vm:entry-point')
+Future<void> _hangingDisconnect() async {
+  _handlerRan = true;
+  await Completer<void>().future;
 }
 
 @pragma('vm:entry-point')
 Future<void> _throwingDisconnect() async {
   throw StateError('handler failed');
 }
+
+@pragma('vm:entry-point')
+Future<void> _disconnectThenThrow() async {
+  await GlitchVpnCore.instance.disconnect();
+  throw StateError('record failed');
+}
+
+@pragma('vm:entry-point')
+void _wrongSignature() {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -34,7 +58,12 @@ void main() {
     _initDone = false;
     _sawInitBeforeHandler = false;
     _disconnects = 0;
+    _engineStops = 0;
+    VpnStatusChannel.instance.emit(VpnStatus.disconnected);
     GlitchVpnCore.debugPersistDisconnectHandler = true;
+    GlitchVpnCore.debugDisconnectHandlerLimit = null;
+    GlitchVpnCore.debugActiveEngine = null;
+    GlitchVpnCore.debugEngineStop = null;
     GlitchVpnCore.debugBackgroundDisconnectInitialize = () async {
       _initDone = true;
     };
@@ -55,15 +84,23 @@ void main() {
 
   tearDown(() async {
     GlitchVpnCore.debugPersistDisconnectHandler = false;
+    GlitchVpnCore.debugDisconnectHandlerLimit = null;
     GlitchVpnCore.debugBackgroundDisconnectInitialize = null;
     GlitchVpnCore.debugBackgroundDisconnect = null;
+    GlitchVpnCore.debugActiveEngine = null;
+    GlitchVpnCore.debugEngineStop = null;
+    VpnStatusChannel.instance.emit(VpnStatus.disconnected);
     await GlitchVpnCore.registerDisconnectPressedHandler(null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, null);
   });
 
-  int handleOf(Future<void> Function() handler) =>
+  int handleOf(Function handler) =>
       PluginUtilities.getCallbackHandle(handler)!.toRawHandle();
+
+  void sessionUp() {
+    VpnStatusChannel.instance.emit(VpnStatus.connected);
+  }
 
   test("a top-level handler's handle is stored", () async {
     await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
@@ -72,6 +109,7 @@ void main() {
   });
 
   test('the background entry point calls the stored handler', () async {
+    sessionUp();
     storedHandles.add(handleOf(_recordingDisconnect));
 
     await GlitchVpnCore.debugRunBackgroundDisconnect();
@@ -82,6 +120,8 @@ void main() {
   });
 
   test('no stored handle falls back to disconnect', () async {
+    sessionUp();
+
     await GlitchVpnCore.debugRunBackgroundDisconnect();
 
     expect(_handlerRan, isFalse);
@@ -89,6 +129,7 @@ void main() {
   });
 
   test('a throwing handler falls back to disconnect', () async {
+    sessionUp();
     storedHandles.add(handleOf(_throwingDisconnect));
 
     await GlitchVpnCore.debugRunBackgroundDisconnect();
@@ -97,6 +138,7 @@ void main() {
   });
 
   test('a failed handle lookup falls back to disconnect', () async {
+    sessionUp();
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(_channel, (call) async {
           if (call.method == 'disconnectPressedHandler') {
@@ -109,6 +151,79 @@ void main() {
 
     expect(_handlerRan, isFalse);
     expect(_disconnects, 1);
+  });
+
+  test('a hanging handler times out into the fallback', () async {
+    sessionUp();
+    GlitchVpnCore.debugDisconnectHandlerLimit = const Duration(
+      milliseconds: 30,
+    );
+    storedHandles.add(handleOf(_hangingDisconnect));
+
+    await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+    expect(_handlerRan, isTrue);
+    expect(_disconnects, 1);
+  });
+
+  test('a handler that returns without disconnecting falls back', () async {
+    sessionUp();
+    storedHandles.add(handleOf(_idleDisconnect));
+
+    await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+    expect(_handlerRan, isTrue);
+    expect(_disconnects, 1);
+  });
+
+  test('a handler that throws after disconnect sends one engineStop', () async {
+    sessionUp();
+    GlitchVpnCore.debugBackgroundDisconnect = null;
+    GlitchVpnCore.debugActiveEngine = () => 'xray';
+    GlitchVpnCore.debugEngineStop = (_) {
+      _engineStops++;
+      return 0;
+    };
+    storedHandles.add(handleOf(_disconnectThenThrow));
+
+    await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+    expect(_engineStops, 1);
+    expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnecting);
+  });
+
+  test('a stale handle falls back to disconnect', () async {
+    sessionUp();
+    storedHandles.add(0x7fffffff);
+
+    await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+    expect(_handlerRan, isFalse);
+    expect(_disconnects, 1);
+  });
+
+  test('a handle of the wrong signature falls back to disconnect', () async {
+    sessionUp();
+    storedHandles.add(handleOf(_wrongSignature));
+
+    await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+    expect(_handlerRan, isFalse);
+    expect(_disconnects, 1);
+  });
+
+  test('the system-start isolate resolves the stored handle', () async {
+    sessionUp();
+    await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
+    GlitchVpnCore.debugForgetLocalDisconnectHandler();
+
+    await GlitchVpnCore.debugOnNativeCall(
+      const MethodCall('onDisconnectPressed'),
+    );
+
+    expect(_handlerRan, isTrue);
+    expect(_initDone, isFalse);
+    expect(_disconnects, 0);
   });
 
   test('passing null clears the stored handle', () async {

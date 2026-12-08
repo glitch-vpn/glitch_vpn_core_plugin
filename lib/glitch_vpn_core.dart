@@ -936,11 +936,14 @@ class GlitchVpnCore {
   static Future<void> debugRunSystemStart() => _runSystemStart();
 
   /// Notification Disconnect, and Android revoking the VPN. [handler] runs in
-  /// the isolate that registered it. A top-level or static function marked
-  /// `@pragma('vm:entry-point')` is also stored and runs when no isolate is
-  /// up; a closure has no handle and runs only in that isolate. Null clears
-  /// the stored handle. The handler should disconnect; if it throws, or none
-  /// is stored for a headless request, the plugin disconnects itself.
+  /// the isolate that registered it. A stored handler is a top-level or static
+  /// function marked `@pragma('vm:entry-point')`. That runs when no isolate is
+  /// up, and in a system-start isolate that registered none. Without the
+  /// pragma a release build finds nothing and disconnects on its own.
+  /// Registering a closure clears a stored handle; the closure runs only in
+  /// that isolate. Null clears the stored handle. The handler should
+  /// disconnect. If it returns with the session still up, throws, or runs
+  /// longer than 8 seconds, the plugin disconnects itself.
   static Future<void> registerDisconnectPressedHandler(
     Future<void> Function()? handler,
   ) async {
@@ -959,29 +962,54 @@ class GlitchVpnCore {
   @visibleForTesting
   static bool debugPersistDisconnectHandler = false;
 
+  // Inside the service's 15 s destruction of the headless engine. Past that
+  // the engine is gone and a late fallback never reaches engineStop.
+  static const _disconnectHandlerLimit = Duration(seconds: 8);
+
+  /// Tests shorten the wait so a hanging handler does not hold the suite.
+  @visibleForTesting
+  static Duration? debugDisconnectHandlerLimit;
+
   // The status channel starts at disconnected, and [disconnect] treats that
   // as already done. initialize() reads the live engine first, so a handler
   // that then disconnects actually stops it.
   static Future<void> _runBackgroundDisconnect() async {
     final initializeEngine = debugBackgroundDisconnectInitialize ?? initialize;
-    final disconnect = debugBackgroundDisconnect ?? instance.disconnect;
     try {
       await initializeEngine();
     } catch (_) {}
-    final handler = await _storedDisconnectPressedHandler();
+    await _finishDisconnect(await _storedDisconnectPressedHandler());
+  }
+
+  // How the handler ended does not decide the stop. A return that left the
+  // session up, a throw, and a timeout all disconnect, unless a stop is
+  // already in progress.
+  static Future<void> _finishDisconnect(
+    Future<void> Function()? handler,
+  ) async {
     if (handler != null) {
       try {
-        await handler();
-        return;
+        await handler().timeout(
+          debugDisconnectHandlerLimit ?? _disconnectHandlerLimit,
+        );
+      } on TimeoutException {
+        debugPrint('GlitchVpnCore: disconnect handler timed out');
       } catch (e) {
         debugPrint(
-          'GlitchVpnCore: background disconnect handler failed: ${e.runtimeType}',
+          'GlitchVpnCore: disconnect handler failed: ${e.runtimeType}',
         );
       }
     }
+    if (_disconnectInProgress()) return;
     try {
-      await disconnect();
+      await (debugBackgroundDisconnect ?? instance.disconnect)();
     } catch (_) {}
+  }
+
+  static bool _disconnectInProgress() {
+    final status = VpnStatusChannel.instance.value.status;
+    return status == VpnStatus.disconnecting ||
+        status == VpnStatus.disconnected;
   }
 
   static Future<Future<void> Function()?>
@@ -1013,6 +1041,13 @@ class GlitchVpnCore {
   @visibleForTesting
   static Future<void> debugRunBackgroundDisconnect() =>
       _runBackgroundDisconnect();
+
+  /// A system-start isolate has no handler of its own. Tests drop the one
+  /// this isolate registered so [onDisconnectPressed] reads the stored handle.
+  @visibleForTesting
+  static void debugForgetLocalDisconnectHandler() {
+    _onDisconnectPressedHandler = null;
+  }
 
   /// Preload native lib off the UI isolate.
   static Future<void> preloadNativeLibrary() async {
@@ -1877,9 +1912,21 @@ class GlitchVpnCore {
     }
   }
 
+  /// Stand-ins for the running engine and its stop, so a second stop is
+  /// visible without the native library.
+  @visibleForTesting
+  static String Function()? debugActiveEngine;
+
+  @visibleForTesting
+  static int Function(String engine)? debugEngineStop;
+
   Future<void> disconnect() async {
     await _withTransitionLock(() async {
-      if (VpnStatusChannel.instance.value.status == VpnStatus.disconnected) {
+      final status = VpnStatusChannel.instance.value.status;
+      // A stop already submitted must not be sent again: a refusal of the
+      // second one would close the tunnel while the first is still closing.
+      if (status == VpnStatus.disconnected ||
+          status == VpnStatus.disconnecting) {
         return;
       }
 
@@ -1889,13 +1936,15 @@ class GlitchVpnCore {
       // `_activeTunnel` may be empty after UI restore.
       String engine = _activeTunnel ?? '';
       try {
-        final active = GlitchVpnCoreFfi.instance.activeEngine();
+        final active =
+            (debugActiveEngine ?? GlitchVpnCoreFfi.instance.activeEngine)();
         if (active.isNotEmpty) engine = active;
       } catch (_) {}
 
       // No running core, or one that refused the stop: no report of the
       // stop's end will arrive to do the cleanup.
-      if (engine.isEmpty || GlitchVpnCoreFfi.instance.engineStop(engine) != 0) {
+      final stop = debugEngineStop ?? GlitchVpnCoreFfi.instance.engineStop;
+      if (engine.isEmpty || stop(engine) != 0) {
         await _stopTunnelSilently();
         _activeTunnel = null;
         _resetSessionChannels();
@@ -1917,19 +1966,13 @@ class GlitchVpnCore {
         unawaited(_runSystemStart());
         break;
       case 'onDisconnectPressed':
-        VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
-        if (_onDisconnectPressedHandler != null) {
-          try {
-            await _onDisconnectPressedHandler!.call();
-          } catch (e) {
-            debugPrint(
-              'GlitchVpnCore: onDisconnectPressed handler failed: $e. Falling back to direct disconnect.',
-            );
-            await GlitchVpnCore.instance.disconnect();
-          }
-        } else {
-          await GlitchVpnCore.instance.disconnect();
-        }
+        // This isolate may be the system start's, which never registered the
+        // handler the UI stored. The stored handle is the same one the
+        // headless entry runs.
+        final handler =
+            _onDisconnectPressedHandler ??
+            await _storedDisconnectPressedHandler();
+        await _finishDisconnect(handler);
         break;
       default:
         break;
@@ -2539,13 +2582,14 @@ Future<void> glitchVpnCoreSystemStart() async {
 }
 
 /// Headless disconnect when no isolate is up. Runs the handler stored by
-/// [GlitchVpnCore.registerDisconnectPressedHandler], or disconnects itself
-/// when there is none.
+/// [GlitchVpnCore.registerDisconnectPressedHandler]. If that leaves the
+/// session up, the plugin disconnects itself.
 @pragma('vm:entry-point')
 Future<void> glitchVpnCoreBackgroundDisconnect() async {
   WidgetsFlutterBinding.ensureInitialized();
-  // The handler reads the app's own storage. Registration failing must not
-  // skip the stop: the lookup then finds no handle and the plugin disconnects.
+  // The handler reads the app's storage, so the app's plugins register here.
+  // The core channel is registered by the engine: a failure still leaves the
+  // stored handle readable, and the stop runs either way.
   try {
     DartPluginRegistrant.ensureInitialized();
   } catch (_) {}
