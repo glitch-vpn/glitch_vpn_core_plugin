@@ -12,7 +12,10 @@ void main() {
         VpnBatteryState.tryParse('unrestricted'),
         VpnBatteryState.unrestricted,
       );
-      expect(VpnBatteryState.tryParse('restricted'), VpnBatteryState.restricted);
+      expect(
+        VpnBatteryState.tryParse('restricted'),
+        VpnBatteryState.restricted,
+      );
       expect(VpnBatteryState.tryParse('optimized'), VpnBatteryState.optimized);
     });
 
@@ -38,7 +41,10 @@ void main() {
       expect(GlitchVpnCore.parseVpnPermissionGranted(null), isNull);
       expect(GlitchVpnCore.parseVpnPermissionGranted('true'), isNull);
       expect(GlitchVpnCore.parseVpnPermissionGranted(1), isNull);
-      expect(GlitchVpnCore.parseVpnPermissionGranted({'granted': true}), isNull);
+      expect(
+        GlitchVpnCore.parseVpnPermissionGranted({'granted': true}),
+        isNull,
+      );
     });
   });
 

@@ -962,7 +962,7 @@ class GlitchVpnCore {
   @visibleForTesting
   static bool debugPersistDisconnectHandler = false;
 
-  // Shorter than the service's 15 s backstop, so the fallback still runs
+  // Shorter than the service's 30 s backstop, so the fallback still runs
   // on a live engine. The engine stays until the entry reports done.
   static const _disconnectHandlerLimit = Duration(seconds: 8);
 
@@ -1927,10 +1927,11 @@ class GlitchVpnCore {
   @visibleForTesting
   static int Function(String engine)? debugEngineStop;
 
-  // A stop the core never ends leaves the UI on Disconnecting. Past this,
-  // another disconnect() asks the service for the same finalize its stuck
-  // timer would, and does not send a second engineStop.
-  static const _stuckStopLimit = Duration(seconds: 10);
+  // A stop the core never ends leaves the UI on Disconnecting. Past the
+  // limit a connect also stops waiting for it, another disconnect() asks the
+  // service for the same finalize its stuck timer would, and does not send a
+  // second engineStop.
+  static const _stuckStopLimit = stopReportLimit;
 
   static DateTime? _stopPendingSince;
 
@@ -1946,7 +1947,7 @@ class GlitchVpnCore {
   static DateTime _now() => (debugNow ?? DateTime.now)();
 
   static void _noteStopPending() {
-    _stopPendingSince ??= _now();
+    _stopPendingSince = _now();
   }
 
   static void _clearStopPending() {
@@ -1968,8 +1969,9 @@ class GlitchVpnCore {
   }
 
   /// Stops the session. While a stop is already in progress, a later call
-  /// leaves that stop as it is. Once the stop has been pending for more than
-  /// 10 seconds, the call finalizes the tunnel so Disconnecting can clear.
+  /// leaves that stop as it is. Once the stop has been pending for longer than
+  /// [stopReportLimit], the call finalizes the tunnel so Disconnecting can
+  /// clear.
   Future<void> disconnect() async {
     await _withTransitionLock(() async {
       final status = VpnStatusChannel.instance.value.status;
@@ -2653,6 +2655,8 @@ Future<void> glitchVpnCoreBackgroundDisconnect() async {
   } catch (_) {}
   try {
     await GlitchVpnCore._runBackgroundDisconnect();
+    // The stop ends in this isolate only when the core reports it.
+    await GlitchVpnCore.awaitStopReported();
   } finally {
     await GlitchVpnCore._reportHeadlessDisconnectDone();
   }

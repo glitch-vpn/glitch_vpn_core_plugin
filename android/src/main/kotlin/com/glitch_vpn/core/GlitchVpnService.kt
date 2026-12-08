@@ -68,6 +68,8 @@ class GlitchVpnService : VpnService() {
         private val headlessHandler by lazy { Handler(Looper.getMainLooper()) }
         private val headlessEngines = HashMap<Int, FlutterEngine>()
         private val headlessTimeouts = HashMap<Int, Runnable>()
+        // Keyed by the engine's DartExecutor, which is the messenger a plugin's
+        // binding hands out; its binaryMessenger is a different object.
         private val headlessMessengers = HashMap<BinaryMessenger, Int>()
         // Runs the app's system-start handler and stays for the session it
         // starts: the tunnel it opened is torn down by that isolate's Dart.
@@ -104,7 +106,7 @@ class GlitchVpnService : VpnService() {
             headlessTimeouts.remove(id)?.let { headlessHandler.removeCallbacks(it) }
             val engine = headlessEngines.remove(id)
             if (engine != null) {
-                headlessMessengers.remove(engine.dartExecutor.binaryMessenger)
+                headlessMessengers.remove(engine.dartExecutor)
                 try {
                     engine.destroy()
                 } catch (_: Throwable) {}
@@ -961,10 +963,11 @@ class GlitchVpnService : VpnService() {
 
     private fun holdHeadlessEngine(id: Int, engine: FlutterEngine) {
         headlessEngines[id] = engine
-        headlessMessengers[engine.dartExecutor.binaryMessenger] = id
+        headlessMessengers[engine.dartExecutor] = id
         val timeout = Runnable { destroyHeadlessEngine(id, fromBackstop = true) }
         headlessTimeouts[id] = timeout
-        headlessHandler.postDelayed(timeout, 15_000)
+        // The handler's 8 s and the core's stop report's 15 s come first.
+        headlessHandler.postDelayed(timeout, 30_000)
     }
 
     private fun markHeadlessDisconnectFinished() {

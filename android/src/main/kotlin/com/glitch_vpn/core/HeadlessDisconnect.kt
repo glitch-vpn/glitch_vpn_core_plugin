@@ -32,10 +32,11 @@ internal class HeadlessDisconnect {
     /** The entry point reported that it has returned. */
     fun done(id: Int) {
         alive.remove(id)
+        if (openId == id) openId = null
     }
 
     /**
-     * The 15 s backstop. Drops this engine, and a request that never
+     * The 30 s backstop. Drops this engine, and a request that never
      * finished does not stay open. A newer request's engine is left alone.
      */
     fun backstop(id: Int) {

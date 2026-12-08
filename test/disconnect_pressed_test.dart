@@ -242,61 +242,70 @@ void main() {
     expect(_disconnects, 0);
   });
 
-  test('the entry point reports done after the handler and the fallback', () async {
-    sessionUp();
-    storedHandles.add(handleOf(_orderedDisconnect));
-    GlitchVpnCore.debugBackgroundDisconnect = () async {
-      _steps.add('fallback');
-    };
+  test(
+    'the entry point reports done after the handler and the fallback',
+    () async {
+      sessionUp();
+      storedHandles.add(handleOf(_orderedDisconnect));
+      GlitchVpnCore.debugBackgroundDisconnect = () async {
+        _steps.add('fallback');
+      };
 
-    await glitchVpnCoreBackgroundDisconnect();
+      await glitchVpnCoreBackgroundDisconnect();
 
-    expect(_steps, ['handler', 'fallback', 'done']);
-  });
+      expect(_steps, ['handler', 'fallback', 'done']);
+    },
+  );
 
-  test('the entry point reports done when the handler already stopped', () async {
-    sessionUp();
-    storedHandles.add(handleOf(_orderedStop));
+  test(
+    'the entry point reports done when the handler already stopped',
+    () async {
+      sessionUp();
+      storedHandles.add(handleOf(_orderedStop));
 
-    await glitchVpnCoreBackgroundDisconnect();
+      await glitchVpnCoreBackgroundDisconnect();
 
-    expect(_steps, ['handler', 'done']);
-    expect(_disconnects, 0);
-  });
+      expect(_steps, ['handler', 'done']);
+      expect(_disconnects, 0);
+    },
+  );
 
-  test('a stop pending for more than 10s is finalized without a second engineStop', () async {
-    var now = DateTime.utc(2026, 1, 1);
-    GlitchVpnCore.debugNow = () => now;
-    GlitchVpnCore.debugActiveEngine = () => 'xray';
-    GlitchVpnCore.debugEngineStop = (_) {
-      _engineStops++;
-      return 0;
-    };
-    final tunnels = <String>[];
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(_channel, (call) async {
-          if (call.method == 'stopTunnel') tunnels.add(call.method);
-          return null;
-        });
+  test(
+    'a stop pending for more than 10s is finalized without a second engineStop',
+    () async {
+      var now = DateTime.utc(2026, 1, 1);
+      GlitchVpnCore.debugNow = () => now;
+      GlitchVpnCore.debugActiveEngine = () => 'xray';
+      GlitchVpnCore.debugEngineStop = (_) {
+        _engineStops++;
+        return 0;
+      };
+      final tunnels = <String>[];
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'stopTunnel') tunnels.add(call.method);
+            return null;
+          });
 
-    VpnStatusChannel.instance.emit(VpnStatus.connected);
-    await GlitchVpnCore.instance.disconnect();
-    expect(_engineStops, 1);
-    expect(tunnels, isEmpty);
-    expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnecting);
+      VpnStatusChannel.instance.emit(VpnStatus.connected);
+      await GlitchVpnCore.instance.disconnect();
+      expect(_engineStops, 1);
+      expect(tunnels, isEmpty);
+      expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnecting);
 
-    now = now.add(const Duration(seconds: 10));
-    await GlitchVpnCore.instance.disconnect();
-    expect(_engineStops, 1);
-    expect(tunnels, isEmpty);
-    expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnecting);
+      now = now.add(GlitchVpnCore.stopReportLimit);
+      await GlitchVpnCore.instance.disconnect();
+      expect(_engineStops, 1);
+      expect(tunnels, isEmpty);
+      expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnecting);
 
-    now = now.add(const Duration(milliseconds: 1));
-    await GlitchVpnCore.instance.disconnect();
-    expect(_engineStops, 1);
-    expect(tunnels, ['stopTunnel']);
-    expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnected);
-  });
+      now = now.add(const Duration(milliseconds: 1));
+      await GlitchVpnCore.instance.disconnect();
+      expect(_engineStops, 1);
+      expect(tunnels, ['stopTunnel']);
+      expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnected);
+    },
+  );
 
   test('passing null clears the stored handle', () async {
     await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
