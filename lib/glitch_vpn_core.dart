@@ -136,6 +136,18 @@ enum VpnSystemStart {
   update,
 }
 
+/// Why [GlitchVpnCore.registerDisconnectPressedHandler] ran.
+///
+/// Windows has no revoke. A source this version does not name arrives as
+/// [notification].
+enum VpnDisconnectSource {
+  /// The notification's Disconnect.
+  notification,
+
+  /// Android revoked the tunnel. Another VPN app taking it is the usual cause.
+  revoke,
+}
+
 /// How Android is limiting this app in the background.
 ///
 /// Off Android there is no such limit, and [GlitchVpnCore.batteryState]
@@ -774,7 +786,8 @@ class GlitchVpnCore {
   static String? _activeTunnel;
   static bool _ffiReady = false;
   static bool _coreUsesService = false;
-  static Future<void> Function()? _onDisconnectPressedHandler;
+  static Future<void> Function(VpnDisconnectSource)?
+  _onDisconnectPressedHandler;
 
   static String _activeProxyUser = '';
   static String _activeProxyPass = '';
@@ -887,6 +900,17 @@ class GlitchVpnCore {
     }
   }
 
+  // An unknown source is the notification's Disconnect. A name this version
+  // does not know must not look like another VPN app taking the tunnel.
+  static VpnDisconnectSource _disconnectSourceFrom(Object? raw) {
+    switch (raw) {
+      case 'revoke':
+        return VpnDisconnectSource.revoke;
+      default:
+        return VpnDisconnectSource.notification;
+    }
+  }
+
   // Runs the handler the app registered; a start it leaves without a running
   // engine is declined, so the service does not hold an empty tunnel.
   static Future<void> _runSystemStart() async {
@@ -935,17 +959,18 @@ class GlitchVpnCore {
   @visibleForTesting
   static Future<void> debugRunSystemStart() => _runSystemStart();
 
-  /// Notification Disconnect, and Android revoking the VPN. [handler] runs in
-  /// the isolate that registered it. A stored handler is a top-level or static
-  /// function marked `@pragma('vm:entry-point')`. That runs when no isolate is
-  /// up, and in a system-start isolate that registered none. Without the
-  /// pragma a release build finds nothing and disconnects on its own.
-  /// Registering a closure clears a stored handle; the closure runs only in
-  /// that isolate. Null clears the stored handle. The handler should
-  /// disconnect. If it returns with the session still up, throws, or runs
-  /// longer than 8 seconds, the plugin disconnects itself.
+  /// Notification Disconnect, and Android revoking the VPN. [handler] is told
+  /// which, as a [VpnDisconnectSource]. It runs in the isolate that registered
+  /// it. A stored handler is a top-level or static function marked
+  /// `@pragma('vm:entry-point')`. That runs when no isolate is up, and in a
+  /// system-start isolate that registered none. Without the pragma a release
+  /// build finds nothing and disconnects on its own. Registering a closure
+  /// clears a stored handle; the closure runs only in that isolate. Null
+  /// clears the stored handle. The handler should disconnect. If it returns
+  /// with the session still up, throws, or runs longer than 8 seconds, the
+  /// plugin disconnects itself.
   static Future<void> registerDisconnectPressedHandler(
-    Future<void> Function()? handler,
+    Future<void> Function(VpnDisconnectSource source)? handler,
   ) async {
     _onDisconnectPressedHandler = handler;
     if (!Platform.isAndroid && !debugPersistDisconnectHandler) return;
@@ -978,20 +1003,24 @@ class GlitchVpnCore {
     try {
       await initializeEngine();
     } catch (_) {}
-    await _finishDisconnect(await _storedDisconnectPressedHandler());
+    await _finishDisconnect(
+      await _storedDisconnectPressedHandler(),
+      await _readDisconnectSource(),
+    );
   }
 
   // How the handler ended does not decide the stop. A return that left the
   // session up, a throw, and a timeout all disconnect, unless a stop is
   // already in progress.
   static Future<void> _finishDisconnect(
-    Future<void> Function()? handler,
+    Future<void> Function(VpnDisconnectSource)? handler,
+    VpnDisconnectSource source,
   ) async {
     if (handler != null) {
       try {
-        await handler().timeout(
-          debugDisconnectHandlerLimit ?? _disconnectHandlerLimit,
-        );
+        await handler(
+          source,
+        ).timeout(debugDisconnectHandlerLimit ?? _disconnectHandlerLimit);
       } on TimeoutException {
         debugPrint('GlitchVpnCore: disconnect handler timed out');
       } catch (e) {
@@ -1012,7 +1041,7 @@ class GlitchVpnCore {
         status == VpnStatus.disconnected;
   }
 
-  static Future<Future<void> Function()?>
+  static Future<Future<void> Function(VpnDisconnectSource)?>
   _storedDisconnectPressedHandler() async {
     final Object? handle;
     try {
@@ -1025,9 +1054,23 @@ class GlitchVpnCore {
       final callback = PluginUtilities.getCallbackFromHandle(
         CallbackHandle.fromRawHandle(handle),
       );
-      if (callback is Future<void> Function()) return callback;
+      if (callback is Future<void> Function(VpnDisconnectSource)) {
+        return callback;
+      }
     } catch (_) {}
     return null;
+  }
+
+  // The headless entry has no method-call argument. A failed read is the
+  // notification's Disconnect, and the handler still runs.
+  static Future<VpnDisconnectSource> _readDisconnectSource() async {
+    try {
+      return _disconnectSourceFrom(
+        await _ch.invokeMethod('disconnectPressedSource'),
+      );
+    } catch (_) {
+      return VpnDisconnectSource.notification;
+    }
   }
 
   /// Stand-ins for [initialize] and [disconnect] so the headless path runs
@@ -2027,7 +2070,7 @@ class GlitchVpnCore {
         final handler =
             _onDisconnectPressedHandler ??
             await _storedDisconnectPressedHandler();
-        await _finishDisconnect(handler);
+        await _finishDisconnect(handler, _disconnectSourceFrom(call.arguments));
         break;
       default:
         break;

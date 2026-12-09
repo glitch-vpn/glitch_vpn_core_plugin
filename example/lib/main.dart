@@ -117,7 +117,12 @@ final exampleLastSystemStart = ValueNotifier<VpnSystemStart?>(null);
 // page reads it back after the app is opened again.
 final exampleDisconnectRuns = ValueNotifier<int>(0);
 
+// The source of the last disconnect-handler run, including a headless one.
+// The page reads it back after the app is opened again.
+final exampleLastDisconnectSource = ValueNotifier<String>('none');
+
 const _disconnectRunsKey = 'disconnect_handler_runs';
+const _disconnectSourceKey = 'disconnect_handler_source';
 
 // Runs when Android starts the tunnel with no app session (always-on, boot,
 // a replaced package, or a restart after the process died). An app connects
@@ -137,15 +142,17 @@ Future<void> exampleSystemStart(VpnSystemStart start) async {
   );
 }
 
-// The notification's Disconnect and a revoke call this. Top-level, so the
-// headless engine can run it when the UI isolate is gone.
+// The notification's Disconnect and a revoke call this, with which it was.
+// Top-level, so the headless engine can run it when the UI isolate is gone.
 @pragma('vm:entry-point')
-Future<void> exampleDisconnectPressed() async {
+Future<void> exampleDisconnectPressed(VpnDisconnectSource source) async {
+  exampleLastDisconnectSource.value = source.name;
   final prefs = await SharedPreferences.getInstance();
   final n = (prefs.getInt(_disconnectRunsKey) ?? 0) + 1;
   await prefs.setInt(_disconnectRunsKey, n);
+  await prefs.setString(_disconnectSourceKey, source.name);
   exampleDisconnectRuns.value = n;
-  debugPrint('disconnect handler: $n');
+  debugPrint('disconnect handler: $n ${source.name}');
   await GlitchVpnCore.instance.disconnect();
 }
 
@@ -298,6 +305,8 @@ class _CoreTestPageState extends State<CoreTestPage> {
     );
     final prefs = await SharedPreferences.getInstance();
     exampleDisconnectRuns.value = prefs.getInt(_disconnectRunsKey) ?? 0;
+    exampleLastDisconnectSource.value =
+        prefs.getString(_disconnectSourceKey) ?? 'none';
     await GlitchVpnCore.setLogsVerbosity(_verbosity);
 
     _logSub = GlitchVpnCore.instance.onLogsChanged.listen((log) {
@@ -911,6 +920,13 @@ class _CoreTestPageState extends State<CoreTestPage> {
             valueListenable: exampleDisconnectRuns,
             builder: (context, n, _) => Text(
               'Disconnect handler runs: $n',
+              style: const TextStyle(fontSize: 12, color: Colors.grey),
+            ),
+          ),
+          ValueListenableBuilder<String>(
+            valueListenable: exampleLastDisconnectSource,
+            builder: (context, source, _) => Text(
+              'Last disconnect source: $source',
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
           ),

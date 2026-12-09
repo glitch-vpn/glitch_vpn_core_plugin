@@ -15,32 +15,38 @@ var _sawInitBeforeHandler = false;
 var _disconnects = 0;
 var _engineStops = 0;
 var _steps = <String>[];
+var _sources = <VpnDisconnectSource>[];
 
 @pragma('vm:entry-point')
-Future<void> _recordingDisconnect() async {
+Future<void> _recordingDisconnect(VpnDisconnectSource source) async {
+  _sources.add(source);
   _sawInitBeforeHandler = _initDone;
   _handlerRan = true;
   VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
 }
 
 @pragma('vm:entry-point')
-Future<void> _idleDisconnect() async {
+Future<void> _idleDisconnect(VpnDisconnectSource source) async {
+  _sources.add(source);
   _handlerRan = true;
 }
 
 @pragma('vm:entry-point')
-Future<void> _hangingDisconnect() async {
+Future<void> _hangingDisconnect(VpnDisconnectSource source) async {
+  _sources.add(source);
   _handlerRan = true;
   await Completer<void>().future;
 }
 
 @pragma('vm:entry-point')
-Future<void> _throwingDisconnect() async {
+Future<void> _throwingDisconnect(VpnDisconnectSource source) async {
+  _sources.add(source);
   throw StateError('handler failed');
 }
 
 @pragma('vm:entry-point')
-Future<void> _disconnectThenThrow() async {
+Future<void> _disconnectThenThrow(VpnDisconnectSource source) async {
+  _sources.add(source);
   await GlitchVpnCore.instance.disconnect();
   throw StateError('record failed');
 }
@@ -49,12 +55,14 @@ Future<void> _disconnectThenThrow() async {
 void _wrongSignature() {}
 
 @pragma('vm:entry-point')
-Future<void> _orderedDisconnect() async {
+Future<void> _orderedDisconnect(VpnDisconnectSource source) async {
+  _sources.add(source);
   _steps.add('handler');
 }
 
 @pragma('vm:entry-point')
-Future<void> _orderedStop() async {
+Future<void> _orderedStop(VpnDisconnectSource source) async {
+  _sources.add(source);
   _steps.add('handler');
   VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
 }
@@ -72,6 +80,7 @@ void main() {
     _disconnects = 0;
     _engineStops = 0;
     _steps = [];
+    _sources = [];
     VpnStatusChannel.instance.emit(VpnStatus.disconnected);
     GlitchVpnCore.debugResetStopClock();
     GlitchVpnCore.debugPersistDisconnectHandler = true;
@@ -133,6 +142,7 @@ void main() {
     expect(_handlerRan, isTrue);
     expect(_sawInitBeforeHandler, isTrue);
     expect(_disconnects, 0);
+    expect(_sources, [VpnDisconnectSource.notification]);
   });
 
   test('no stored handle falls back to disconnect', () async {
@@ -234,13 +244,79 @@ void main() {
     GlitchVpnCore.debugForgetLocalDisconnectHandler();
 
     await GlitchVpnCore.debugOnNativeCall(
-      const MethodCall('onDisconnectPressed'),
+      const MethodCall('onDisconnectPressed', 'notification'),
     );
 
     expect(_handlerRan, isTrue);
     expect(_initDone, isFalse);
     expect(_disconnects, 0);
+    expect(_sources, [VpnDisconnectSource.notification]);
   });
+
+  test('the ui isolate is told about a revoke', () async {
+    sessionUp();
+    await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
+
+    await GlitchVpnCore.debugOnNativeCall(
+      const MethodCall('onDisconnectPressed', 'revoke'),
+    );
+
+    expect(_sources, [VpnDisconnectSource.revoke]);
+    expect(_disconnects, 0);
+  });
+
+  test('an unknown source is the notification Disconnect', () async {
+    sessionUp();
+    await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
+
+    await GlitchVpnCore.debugOnNativeCall(
+      const MethodCall('onDisconnectPressed', 'other'),
+    );
+
+    expect(_sources, [VpnDisconnectSource.notification]);
+  });
+
+  test('the headless entry passes a revoke to the stored handler', () async {
+    sessionUp();
+    storedHandles.add(handleOf(_recordingDisconnect));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(_channel, (call) async {
+          if (call.method == 'disconnectPressedHandler') {
+            return storedHandles.isEmpty ? null : storedHandles.last;
+          }
+          if (call.method == 'disconnectPressedSource') return 'revoke';
+          return null;
+        });
+
+    await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+    expect(_sources, [VpnDisconnectSource.revoke]);
+    expect(_disconnects, 0);
+  });
+
+  test(
+    'a failed source read still runs the handler as the notification Disconnect',
+    () async {
+      sessionUp();
+      storedHandles.add(handleOf(_recordingDisconnect));
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'disconnectPressedHandler') {
+              return storedHandles.isEmpty ? null : storedHandles.last;
+            }
+            if (call.method == 'disconnectPressedSource') {
+              throw PlatformException(code: 'x');
+            }
+            return null;
+          });
+
+      await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+      expect(_handlerRan, isTrue);
+      expect(_sources, [VpnDisconnectSource.notification]);
+      expect(_disconnects, 0);
+    },
+  );
 
   test(
     'the entry point reports done after the handler and the fallback',
@@ -321,7 +397,7 @@ void main() {
   test('a closure clears the stored handle', () async {
     await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
 
-    Future<void> closure() async {}
+    Future<void> closure(VpnDisconnectSource source) async {}
     await GlitchVpnCore.registerDisconnectPressedHandler(closure);
 
     expect(storedHandles, [handleOf(_recordingDisconnect), null]);

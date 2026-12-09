@@ -51,12 +51,24 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         @Volatile private var pendingResult: Result? = null
         @Volatile private var pendingPermissionOnlyResult: Result? = null
 
+        const val DISCONNECT_SOURCE_NOTIFICATION = "notification"
+        const val DISCONNECT_SOURCE_REVOKE = "revoke"
+
+        // The headless entry has no method-call argument, so it reads this.
+        // Set only once that entry is actually started, so a later request
+        // that the open engine skips does not rewrite the source it is handling.
+        @Volatile private var headlessDisconnectSource: String = DISCONNECT_SOURCE_NOTIFICATION
+
+        fun noteHeadlessDisconnectSource(source: String) {
+            headlessDisconnectSource = source
+        }
+
         /** Called from the service - forward to Dart on the UI thread. */
-        fun notifyDisconnectPressed() {
+        fun notifyDisconnectPressed(source: String) {
             val ch = primaryChannel ?: return
             Handler(Looper.getMainLooper()).post {
                 Log.i(TAG, "notifyDisconnectPressed -> invokeMethod(onDisconnectPressed)")
-                ch.invokeMethod("onDisconnectPressed", null)
+                ch.invokeMethod("onDisconnectPressed", source)
             }
         }
 
@@ -248,6 +260,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 val ctx = appContext ?: run { result.success(null); return }
                 result.success(PluginPrefs.disconnectPressedHandle(ctx))
             }
+
+            "disconnectPressedSource" -> result.success(headlessDisconnectSource)
 
             // The headless entry has returned. That is when its engine is destroyed.
             "headlessDisconnectDone" -> {

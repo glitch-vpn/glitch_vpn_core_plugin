@@ -933,11 +933,15 @@ class GlitchVpnService : VpnService() {
         return ip to prefix
     }
 
-    private fun requestCoreDisconnect(source: String, safetyDelayMs: Long): Int {
+    private fun requestCoreDisconnect(
+        source: String,
+        disconnectSource: String,
+        safetyDelayMs: Long,
+    ): Int {
         Log.i(TAG, "$source received")
         showDisconnecting()
         // Signal Dart/UI only - do not close the PFD here.
-        GlitchVpnCorePlugin.notifyDisconnectPressed()
+        GlitchVpnCorePlugin.notifyDisconnectPressed(disconnectSource)
 
         // If the UI is attached (Dart is running), the notifyDisconnectPressed
         // channel above already drove the disconnect. Do NOT start the headless
@@ -948,10 +952,10 @@ class GlitchVpnService : VpnService() {
         } else if (sessionEngine != null) {
             // The isolate that connected is still listening: it disconnects.
             Log.i(TAG, "UI detached -> system-start engine disconnects")
-            channelOf(sessionEngine).invokeMethod("onDisconnectPressed", null)
+            channelOf(sessionEngine).invokeMethod("onDisconnectPressed", disconnectSource)
         } else {
             Log.i(TAG, "UI detached -> starting headless disconnect")
-            startHeadlessDisconnect()
+            startHeadlessDisconnect(disconnectSource)
         }
 
         finalizeIfStuck(source, safetyDelayMs)
@@ -960,7 +964,11 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun handleActionDisconnect(): Int {
-        return requestCoreDisconnect("ACTION_DISCONNECT", 15_000)
+        return requestCoreDisconnect(
+            "ACTION_DISCONNECT",
+            GlitchVpnCorePlugin.DISCONNECT_SOURCE_NOTIFICATION,
+            15_000,
+        )
     }
 
     override fun onRevoke() {
@@ -968,16 +976,21 @@ class GlitchVpnService : VpnService() {
         // Android calls this on a binder thread.
         Handler(Looper.getMainLooper()).post {
             stopFollowingDefaultNetwork()
-            requestCoreDisconnect("onRevoke", 5_000)
+            requestCoreDisconnect(
+                "onRevoke",
+                GlitchVpnCorePlugin.DISCONNECT_SOURCE_REVOKE,
+                5_000,
+            )
         }
     }
 
-    private fun startHeadlessDisconnect() {
+    private fun startHeadlessDisconnect(disconnectSource: String) {
         val id = headlessDisconnect.begin()
         if (id == null) {
             Log.i(TAG, "Headless engine already running")
             return
         }
+        GlitchVpnCorePlugin.noteHeadlessDisconnectSource(disconnectSource)
         // Finalize only opens the gate. This engine stays until its entry
         // point reports done, so the handler can finish after the core's
         // stop. A request that arrives while it is still up starts another;
