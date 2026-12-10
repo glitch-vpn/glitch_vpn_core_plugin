@@ -179,13 +179,13 @@ class GlitchVpnService : VpnService() {
     // Delayed callbacks act only for the session that posted them.
     private val sessions = SessionGeneration()
     private val sessionStops = SessionStop(sessions)
+    private val revokeWatches = SessionRevokeWatch()
     private val systemStarts = SystemStartSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stuckDisconnectCallback: Runnable? = null
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkFollow: DefaultNetworkFollow<Network>? = null
     private var followedNetwork: Network? = null
-    private var revokeWatch: RevokeWatch? = null
 
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
 
@@ -250,7 +250,7 @@ class GlitchVpnService : VpnService() {
             }
             SystemStartArrival.Begin -> Unit
         }
-        val session = sessions.begin()
+        val session = beginSession()
         disconnecting = false
         phase = Phase.CONNECTING
         connectedSinceMs = 0L
@@ -297,7 +297,7 @@ class GlitchVpnService : VpnService() {
                 Log.i(TAG, "System start decline answered a raised reason: running the handler again")
                 // The stop armed for the first start would cut this run short, or
                 // is already stale if a connect began a new session.
-                armNoTunnelStop(sessions.begin())
+                armNoTunnelStop(beginSession())
                 rerunSystemStartHandler()
             }
             SystemStartDecline.Stop -> {
@@ -612,7 +612,7 @@ class GlitchVpnService : VpnService() {
 
     private fun handleActionStart(intent: Intent?): Int {
         systemStarts.connectBegan()
-        sessions.begin()
+        beginSession()
         disconnecting = false
         phase = Phase.CONNECTING
         connectedSinceMs = 0L
@@ -935,6 +935,18 @@ class GlitchVpnService : VpnService() {
         return ip to prefix
     }
 
+    private fun beginSession(): Long {
+        val session = sessions.begin()
+        revokeWatches.cancelUnless(session)
+        return session
+    }
+
+    private fun endSession() {
+        val ended = sessions.current
+        sessions.end()
+        revokeWatches.cancelUnless(ended)
+    }
+
     private fun requestCoreDisconnect(
         source: String,
         disconnectSource: String,
@@ -994,29 +1006,31 @@ class GlitchVpnService : VpnService() {
     private fun disconnectForRevoke(session: Long) {
         if (!sessions.isCurrent(session)) return
         stopFollowingDefaultNetwork()
-        if (revokeWatch != null) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
             requestCoreDisconnect("onRevoke", DisconnectSource.REVOKED, 5_000, session)
             return
         }
-        val watch = RevokeWatch(
-            schedule = { delayMs, action ->
-                val posted = Runnable { action() }
-                mainHandler.postDelayed(posted, delayMs)
-                val cancel: () -> Unit = { mainHandler.removeCallbacks(posted) }
-                cancel
-            },
-            vpnIsDefault = { defaultIsVpn() },
-            onSource = { source ->
-                // A timer for a tunnel that has already ended must not stop the next one.
-                val current = sessions.isCurrent(session)
-                revokeWatch = null
-                if (!current) return@RevokeWatch
-                requestCoreDisconnect("onRevoke", source, 5_000, session)
-            },
-        )
-        revokeWatch = watch
-        watch.start()
+        // A watch for this session stays. One for another session is replaced.
+        var created: RevokeWatch? = null
+        val started = revokeWatches.start(session) {
+            RevokeWatch(
+                schedule = { delayMs, action ->
+                    val posted = Runnable { action() }
+                    mainHandler.postDelayed(posted, delayMs)
+                    val cancel: () -> Unit = { mainHandler.removeCallbacks(posted) }
+                    cancel
+                },
+                vpnIsDefault = { defaultIsVpn() },
+                onSource = { source ->
+                    // A timer for a tunnel that has already ended must not stop the next one.
+                    val current = sessions.isCurrent(session)
+                    created?.let { revokeWatches.finished(it) }
+                    if (!current) return@RevokeWatch
+                    requestCoreDisconnect("onRevoke", source, 5_000, session)
+                },
+            ).also { created = it }
+        } ?: return
+        started.start()
     }
 
     private fun defaultIsVpn(): Boolean {
@@ -1033,9 +1047,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun cancelRevokeWatch() {
-        val watch = revokeWatch ?: return
-        revokeWatch = null
-        watch.stop()
+        revokeWatches.stop()
     }
 
     private fun startHeadlessDisconnect(disconnectSource: String) {
@@ -1100,7 +1112,7 @@ class GlitchVpnService : VpnService() {
     private fun handleActionFinalize(): Int {
         Log.i(TAG, "ACTION_FINALIZE received -> clearing state")
         systemStarts.finished()
-        sessions.end()
+        endSession()
         stopFollowingDefaultNetwork()
         stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
         stuckDisconnectCallback = null
