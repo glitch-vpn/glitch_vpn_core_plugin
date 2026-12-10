@@ -165,7 +165,7 @@ enum VpnConsentAnswer {
   /// The user cancelled the dialog.
   refused,
 
-  /// Finished cancelled within a second of opening. Android does that when
+  /// Finished cancelled within 500 ms of opening. Android does that when
   /// another app is the always-on VPN.
   closedAtOnce;
 
@@ -1487,7 +1487,7 @@ class GlitchVpnCore {
   /// - Android's code from preparing the tunnel (`DENIED`,
   ///   `CONSENT_CLOSED_AT_ONCE`, `NOTIFICATIONS_DENIED`, `TUN_ERROR`, ...);
   ///   the status reason names it. `CONSENT_CLOSED_AT_ONCE` is the consent
-  ///   activity finishing cancelled within a second, which is another app
+  ///   activity finishing cancelled within 500 ms, which is another app
   ///   set as always-on VPN. A later cancel stays `DENIED`.
   /// - `XRAY_START_FAILED`, `MIHOMO_START_FAILED`: the
   ///   core refused the start; the status reason is its result code.

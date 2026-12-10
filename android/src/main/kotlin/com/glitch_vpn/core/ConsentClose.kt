@@ -3,8 +3,8 @@ package com.glitch_vpn.core
 import android.app.Activity
 
 internal object ConsentClose {
-    // A person cannot read the dialog and cancel it that fast; the dialog's own finish takes a few hundred milliseconds on a slow device.
-    const val CLOSED_AT_ONCE_MS = 1000L
+    // On a Redmi (MIUI, Android 13) an always-on close returned in 82, 86 and 99 ms, and the fastest Cancel, once the dialog had focus, in 720 to 921 ms; the dialog takes about 600 ms to draw, and 1000 ms reported those Cancels as closed at once.
+    const val CLOSED_AT_ONCE_MS = 500L
 
     const val GRANTED = "granted"
     const val REFUSED = "refused"

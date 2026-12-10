@@ -6,8 +6,8 @@ import kotlin.test.assertEquals
 
 internal class ConsentCloseTest {
     @Test
-    fun aCancelWithinASecondIsClosedAtOnce() {
-        assertEquals(1000L, ConsentClose.CLOSED_AT_ONCE_MS)
+    fun aCancelWithin500MsIsClosedAtOnce() {
+        assertEquals(500L, ConsentClose.CLOSED_AT_ONCE_MS)
         assertEquals("closedAtOnce", ConsentClose.CLOSED_AT_ONCE)
         assertEquals(
             ConsentClose.CLOSED_AT_ONCE,
@@ -19,7 +19,7 @@ internal class ConsentCloseTest {
         )
         assertEquals(
             ConsentClose.CLOSED_AT_ONCE,
-            ConsentClose.classify(Activity.RESULT_CANCELED, 999),
+            ConsentClose.classify(Activity.RESULT_CANCELED, 99),
         )
         assertEquals(
             ConsentClose.CLOSED_AT_ONCE,
@@ -30,6 +30,10 @@ internal class ConsentCloseTest {
     @Test
     fun aLaterCancelIsTheUsersRefusal() {
         assertEquals("refused", ConsentClose.REFUSED)
+        assertEquals(
+            ConsentClose.REFUSED,
+            ConsentClose.classify(Activity.RESULT_CANCELED, 720),
+        )
         assertEquals(
             ConsentClose.REFUSED,
             ConsentClose.classify(Activity.RESULT_CANCELED, ConsentClose.CLOSED_AT_ONCE_MS + 1),

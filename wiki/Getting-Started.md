@@ -76,8 +76,8 @@ exception's message; for Android's codes (`DENIED`, `CONSENT_CLOSED_AT_ONCE`,
 ...) and the engines'
 `*_START_FAILED` the exception keeps its source's message, and the status
 names the platform's code or the core's result. `CONSENT_CLOSED_AT_ONCE` is
-the consent activity finishing cancelled within a second, which is another
-app set as always-on VPN. A cancel after that second stays `DENIED`. A start
+the consent activity finishing cancelled within 500 ms, which is another
+app set as always-on VPN. A later cancel stays `DENIED`. A start
 the core accepts can still fail afterwards — a bad link, missing geo files,
 a failed handshake — and that failure arrives on `onStatusChanged` only.
 
@@ -225,7 +225,7 @@ tunnel runs.
 `vpnPermissionGranted` is whether this app may open a tunnel without asking:
 true, false, or null when the op cannot be read. `requestVpnPermission`
 shows the consent dialog and answers `granted`, `refused`, or `closedAtOnce`.
-`closedAtOnce` is the dialog finishing cancelled within a second of opening,
+`closedAtOnce` is the dialog finishing cancelled within 500 ms of opening,
 which Android does when another app is the always-on VPN; a later cancel is
 `refused`. A second call is `refused` only while a dialog this method opened
 is still up, and a call with no activity attached is `refused` too. An answer
