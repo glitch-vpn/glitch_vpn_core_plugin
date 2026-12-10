@@ -394,8 +394,19 @@ class _CoreTestPageState extends State<CoreTestPage> {
     setState(() => _consentRequesting = true);
     try {
       final answer = await GlitchVpnCore.requestVpnPermission();
+      // The grant line is a separate read. Without this it stays on the
+      // value from startup, so "granted" sits beside "not granted".
+      bool? granted = _vpnPermissionGranted;
+      try {
+        granted = await GlitchVpnCore.vpnPermissionGranted();
+      } on PlatformException catch (e) {
+        debugPrint('vpnPermissionGranted: ${e.code}');
+      }
       if (!mounted) return;
-      setState(() => _consentRequest = answer.name);
+      setState(() {
+        _consentRequest = answer.name;
+        _vpnPermissionGranted = granted;
+      });
     } finally {
       if (mounted) setState(() => _consentRequesting = false);
     }
