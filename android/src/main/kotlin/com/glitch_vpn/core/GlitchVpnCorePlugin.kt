@@ -16,6 +16,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Process
+import android.os.SystemClock
 import android.util.Log
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
@@ -50,6 +51,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         @Volatile private var pendingTunnel: TunnelRequest? = null
         @Volatile private var pendingResult: Result? = null
         @Volatile private var pendingPermissionOnlyResult: Result? = null
+        @Volatile private var permissionOnlyConsentAt = 0L
+        @Volatile private var connectConsentAt = 0L
 
         const val DISCONNECT_SOURCE_NOTIFICATION = "notification"
         const val DISCONNECT_SOURCE_REVOKE = "revoke"
@@ -174,13 +177,22 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
         binding.addActivityResultListener { requestCode, resultCode, _ ->
             if (requestCode == PERM_ONLY_VPN_REQ_CODE) {
-                pendingPermissionOnlyResult?.success(resultCode == Activity.RESULT_OK)
+                pendingPermissionOnlyResult?.success(
+                    consentAnswer(permissionOnlyConsentAt, resultCode),
+                )
                 pendingPermissionOnlyResult = null
                 true
             } else if (requestCode == reqCode.get()) {
                 val tunnel = pendingTunnel
-                if (resultCode == Activity.RESULT_OK && tunnel != null) {
+                val answer = consentAnswer(connectConsentAt, resultCode)
+                if (answer == ConsentClose.GRANTED && tunnel != null) {
                     launchService(tunnel, pendingResult)
+                } else if (answer == ConsentClose.CLOSED_AT_ONCE) {
+                    pendingResult?.error(
+                        "CONSENT_CLOSED_AT_ONCE",
+                        "VPN consent closed at once",
+                        null,
+                    )
                 } else {
                     pendingResult?.error("DENIED", "User denied VPN permission", null)
                 }
@@ -423,15 +435,22 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             }
 
             "requestVpnPermission" -> {
-                val ctx = appContext ?: run { result.success(false); return }
+                val ctx = appContext ?: run { result.success(ConsentClose.REFUSED); return }
                 val prepare = VpnService.prepare(ctx)
                 if (prepare != null) {
-                    val act = activity ?: run { result.success(false); return }
+                    val act = activity ?: run { result.success(ConsentClose.REFUSED); return }
+                    if (pendingPermissionOnlyResult != null) {
+                        // A second start would time the dialog already on screen
+                        // from the later call, so a real cancel looks closed at once.
+                        result.success(ConsentClose.REFUSED)
+                        return
+                    }
                     pendingPermissionOnlyResult = result
+                    permissionOnlyConsentAt = SystemClock.elapsedRealtime()
                     act.startActivityForResult(prepare, PERM_ONLY_VPN_REQ_CODE)
                     return
                 }
-                result.success(true)
+                result.success(ConsentClose.GRANTED)
             }
 
             "requestIgnoreBatteryOptimization" -> {
@@ -516,6 +535,12 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         return true
     }
 
+    private fun consentAnswer(startedAtElapsed: Long, resultCode: Int): String =
+        ConsentClose.classify(
+            resultCode,
+            SystemClock.elapsedRealtime() - startedAtElapsed,
+        )
+
     private fun startVpnService(tunnel: TunnelRequest, result: Result?) {
         val ctx = appContext ?: run {
             result?.error("NO_CONTEXT", "Application context missing", null); return
@@ -534,6 +559,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             }
             pendingTunnel = tunnel
             pendingResult = result
+            connectConsentAt = SystemClock.elapsedRealtime()
             act.startActivityForResult(prepare, reqCode.get())
             return
         }

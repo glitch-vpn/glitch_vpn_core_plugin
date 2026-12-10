@@ -148,6 +148,36 @@ enum VpnDisconnectSource {
   revoke,
 }
 
+/// What Android's VPN consent dialog did.
+///
+/// Off Android there is no dialog, and [GlitchVpnCore.requestVpnPermission]
+/// answers [granted].
+enum VpnConsentAnswer {
+  /// Accepted, or already held so no dialog was shown.
+  granted,
+
+  /// The user cancelled the dialog.
+  refused,
+
+  /// Finished cancelled within a second of opening. Android does that when
+  /// another app is the always-on VPN.
+  closedAtOnce;
+
+  /// Null unless [raw] is `granted`, `refused` or `closedAtOnce`.
+  static VpnConsentAnswer? tryParse(Object? raw) {
+    switch (raw) {
+      case 'granted':
+        return VpnConsentAnswer.granted;
+      case 'refused':
+        return VpnConsentAnswer.refused;
+      case 'closedAtOnce':
+        return VpnConsentAnswer.closedAtOnce;
+      default:
+        return null;
+    }
+  }
+}
+
 /// How Android is limiting this app in the background.
 ///
 /// Off Android there is no such limit, and [GlitchVpnCore.batteryState]
@@ -1275,15 +1305,31 @@ class GlitchVpnCore {
   static bool? parseVpnPermissionGranted(Object? raw) =>
       raw is bool ? raw : null;
 
-  static Future<bool> requestVpnPermission() async {
-    if (!Platform.isAndroid) return true;
+  /// Shows Android's VPN consent dialog.
+  ///
+  /// [VpnConsentAnswer.granted] when it is accepted or already held.
+  /// [VpnConsentAnswer.refused] when the user cancels, when the answer is
+  /// not one of the three, or when the call fails. A second call while a
+  /// dialog is already showing is [VpnConsentAnswer.refused]; the first
+  /// call still receives that dialog's result.
+  /// [VpnConsentAnswer.closedAtOnce] when Android closes the dialog at once.
+  /// Off Android, [VpnConsentAnswer.granted].
+  static Future<VpnConsentAnswer> requestVpnPermission() async {
+    if (!Platform.isAndroid) return VpnConsentAnswer.granted;
     try {
-      final result = await _ch.invokeMethod<bool>('requestVpnPermission');
-      return result ?? false;
+      return parseVpnConsentAnswer(
+        await _ch.invokeMethod('requestVpnPermission'),
+      );
     } catch (_) {
-      return false;
+      return VpnConsentAnswer.refused;
     }
   }
+
+  /// [VpnConsentAnswer.refused] unless [raw] is `granted`, `refused` or
+  /// `closedAtOnce`.
+  @visibleForTesting
+  static VpnConsentAnswer parseVpnConsentAnswer(Object? raw) =>
+      VpnConsentAnswer.tryParse(raw) ?? VpnConsentAnswer.refused;
 
   static Future<bool> isAdmin() async {
     if (!Platform.isWindows) return true;
@@ -1427,7 +1473,10 @@ class GlitchVpnCore {
   /// The exception carries its source's own message:
   /// - `BUSY`: a session is connecting or connected and keeps its status.
   /// - Android's code from preparing the tunnel (`DENIED`,
-  ///   `NOTIFICATIONS_DENIED`, `TUN_ERROR`, ...); the status reason names it.
+  ///   `CONSENT_CLOSED_AT_ONCE`, `NOTIFICATIONS_DENIED`, `TUN_ERROR`, ...);
+  ///   the status reason names it. `CONSENT_CLOSED_AT_ONCE` is the consent
+  ///   activity finishing cancelled within a second, which is another app
+  ///   set as always-on VPN. A later cancel stays `DENIED`.
   /// - `XRAY_START_FAILED`, `MIHOMO_START_FAILED`: the
   ///   core refused the start; the status reason is its result code.
   ///
