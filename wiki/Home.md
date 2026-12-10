@@ -26,6 +26,7 @@ await GlitchVpnCore.instance.connect(
   knowing before you design a screen around it.
 * **[Wi-Fi hotspot](Wi-Fi-Hotspot)** — sharing a connection over the
   Windows Mobile hotspot.
+* **[Traffic block](Traffic-Block)** — the Windows kill switch.
 * **[Benchmarks](Benchmarks)** — what the tunnel costs in app size, memory
   and startup.
 * **[For Maintainers](For-Maintainers)** — working on the plugin itself.

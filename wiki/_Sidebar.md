@@ -4,6 +4,7 @@
 * [Getting Started](Getting-Started)
 * [Bottlenecks](Bottlenecks)
 * [Wi-Fi hotspot](Wi-Fi-Hotspot)
+* [Traffic block](Traffic-Block)
 * [Benchmarks](Benchmarks)
 * [For Maintainers](For-Maintainers)
 
