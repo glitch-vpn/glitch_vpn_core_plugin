@@ -178,6 +178,7 @@ class GlitchVpnService : VpnService() {
 
     // Delayed callbacks act only for the session that posted them.
     private val sessions = SessionGeneration()
+    private val sessionStops = SessionStop(sessions)
     private val systemStarts = SystemStartSession()
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stuckDisconnectCallback: Runnable? = null
@@ -938,7 +939,12 @@ class GlitchVpnService : VpnService() {
         source: String,
         disconnectSource: String,
         safetyDelayMs: Long,
+        session: Long,
     ): Int {
+        // A session that has already ended must not stop the next one.
+        if (sessionStops.claim(session, disconnectSource) == null) {
+            return Service.START_STICKY
+        }
         cancelRevokeWatch()
         Log.i(TAG, "$source received: $disconnectSource")
         showDisconnecting()
@@ -970,25 +976,28 @@ class GlitchVpnService : VpnService() {
             "ACTION_DISCONNECT",
             DisconnectSource.NOTIFICATION,
             15_000,
+            sessions.current,
         )
     }
 
     override fun onRevoke() {
+        // Binder thread. The session Android revoked is the one current now,
+        // not the one current when the post runs: a new tunnel may have started.
+        val session = sessions.current
         Log.w(TAG, "VPN revoked by Android; requesting core disconnect")
-        // Android calls this on a binder thread.
-        mainHandler.post { disconnectForRevoke() }
+        mainHandler.post { disconnectForRevoke(session) }
     }
 
     // Another VPN can become the default a moment after the revoke. One that
     // excludes this app never shows up, so the wait reports revoked.
-    private fun disconnectForRevoke() {
+    private fun disconnectForRevoke(session: Long) {
+        if (!sessions.isCurrent(session)) return
         stopFollowingDefaultNetwork()
         if (revokeWatch != null) return
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
-            requestCoreDisconnect("onRevoke", DisconnectSource.REVOKED, 5_000)
+            requestCoreDisconnect("onRevoke", DisconnectSource.REVOKED, 5_000, session)
             return
         }
-        val session = sessions.current
         val watch = RevokeWatch(
             schedule = { delayMs, action ->
                 val posted = Runnable { action() }
@@ -1002,7 +1011,7 @@ class GlitchVpnService : VpnService() {
                 val current = sessions.isCurrent(session)
                 revokeWatch = null
                 if (!current) return@RevokeWatch
-                requestCoreDisconnect("onRevoke", source, 5_000)
+                requestCoreDisconnect("onRevoke", source, 5_000, session)
             },
         )
         revokeWatch = watch
