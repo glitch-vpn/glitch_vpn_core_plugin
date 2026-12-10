@@ -78,6 +78,7 @@ lib/
   vpn_server_channel.dart     # connected server / balancer pick (302)
   vpn_ip_channel.dart         # external IPv4/IPv6 (303)
   vpn_hotspot_channel.dart     # Windows Wi-Fi hotspot (WinRT, unelevated)
+  vpn_traffic_block_channel.dart # Windows traffic block (601)
 android/  windows/            # platform glue: VpnService/TUN, UAC/service
 linux/ ios/ macos/            # stubs (Linux engines still run via FFI)
 example/                      # full-API test client
@@ -91,7 +92,7 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 
 - Event codes: 300 stats, 301 statsError, 302 server, 303 ip, 400/401 logs,
   402 conn, 500–507 engine lifecycle, 508 service reattached (a restarted
-  service), 600 hotspot sharing. Payload shapes live in the core's
+  service), 600 hotspot sharing, 601 traffic block. Payload shapes live in the core's
   `CLAUDE.md` §4 — that table is canonical.
 - On reattach (hot restart, app relaunch over a live tunnel, Windows service)
   the core **replays** connected + 302 + 303 + stats when the status port is

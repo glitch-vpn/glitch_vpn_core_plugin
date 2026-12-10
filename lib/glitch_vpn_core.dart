@@ -8,6 +8,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core_ffi.dart';
 import 'package:glitch_vpn_core/vpn_hotspot_channel.dart';
+import 'package:glitch_vpn_core/vpn_traffic_block_channel.dart';
 import 'package:glitch_vpn_core/vpn_status_channel.dart';
 import 'package:glitch_vpn_core/vpn_stats_channel.dart';
 import 'package:glitch_vpn_core/vpn_logs_channel.dart';
@@ -689,6 +690,18 @@ class GlitchVpnCore {
 
   /// Null until the first in-tunnel fetch completes.
   VpnExternalIp? get externalIp => VpnIpChannel.instance.value;
+
+  /// Event 601, a repeat of the same state included, and the replay when a
+  /// status port is registered. A disconnect does not end it: the block
+  /// outlives the session, so [trafficBlock] is not cleared with it.
+  Stream<TrafficBlockEvent> get onTrafficBlockChanged =>
+      VpnTrafficBlockChannel.instance.stream;
+
+  ValueListenable<TrafficBlockEvent?> get trafficBlockListenable =>
+      VpnTrafficBlockChannel.instance.listenable;
+
+  /// Null until the first 601.
+  TrafficBlockEvent? get trafficBlock => VpnTrafficBlockChannel.instance.value;
 
   int _maxLogLines = 500;
   int _maxConnEvents = 100;
@@ -2245,6 +2258,10 @@ class GlitchVpnCore {
       case GlitchVpnCoreFfiEventCode.hotspotSharingEvent:
         VpnHotspotChannel.instance.handleCoreEvent(msg?.toString() ?? '');
         break;
+      case GlitchVpnCoreFfiEventCode.trafficBlockEvent:
+        final block = TrafficBlockEvent.tryParse(msg?.toString() ?? '');
+        if (block != null) VpnTrafficBlockChannel.instance.emit(block);
+        break;
 
       case GlitchVpnCoreFfiEventCode.ipEvent:
         final ip = VpnExternalIp.tryParse(msg as String);
@@ -2345,6 +2362,68 @@ class GlitchVpnCore {
   /// False for an older core, which refuses them.
   static Future<bool> routeTargetsSupported() async =>
       (await _capabilities()).features.contains('routeTargets');
+
+  /// Whether this core installs the Windows traffic block. False for an
+  /// older core and off Windows, where the core omits `trafficBlock`.
+  static Future<bool> trafficBlockSupported() async =>
+      (await _capabilities()).features.contains('trafficBlock');
+
+  /// Windows kill switch, applied at once and kept across disconnect, quit
+  /// and reboot. [localNetworks] defaults to true. [keepWithinSeconds], from
+  /// 1 to 60, makes a turn-on wait; [keepTrial] set is the keep of that
+  /// trial, and it is sent only when [on] is true.
+  /// A keep sent together with [keepWithinSeconds] is
+  /// [TrafficBlockResult.badRequest]. Off Windows the result is
+  /// [TrafficBlockResult.unsupported] and the core is not called.
+  /// The result codes are [TrafficBlockResult].
+  static Future<TrafficBlockResult> setTrafficBlock({
+    required bool on,
+    bool localNetworks = true,
+    int? keepWithinSeconds,
+    int? keepTrial,
+  }) async {
+    if (!_trafficBlockOnWindows) return TrafficBlockResult.unsupported;
+    final request = _trafficBlockRequestJson(
+      on: on,
+      localNetworks: localNetworks,
+      keepWithinSeconds: keepWithinSeconds,
+      keepTrial: keepTrial,
+    );
+    final code =
+        await (debugSetTrafficBlock ?? GlitchVpnCoreFfi.setTrafficBlock)(
+          request,
+        );
+    return TrafficBlockResult.fromCode(code);
+  }
+
+  static bool get _trafficBlockOnWindows =>
+      (debugTrafficBlockPlatform ?? () => Platform.isWindows)();
+
+  /// JSON of `SetTrafficBlock`. `keep` and `trial` go out only for a keep,
+  /// which is [keepTrial] set while [on] is true.
+  static String _trafficBlockRequestJson({
+    required bool on,
+    bool localNetworks = true,
+    int? keepWithinSeconds,
+    int? keepTrial,
+  }) {
+    final fields = <String>[
+      '"on":$on',
+      '"localNetworks":$localNetworks',
+      if (keepWithinSeconds != null) '"keepWithinSeconds":$keepWithinSeconds',
+      if (on && keepTrial != null) '"keep":true',
+      if (on && keepTrial != null) '"trial":$keepTrial',
+    ];
+    return '{${fields.join(',')}}';
+  }
+
+  /// When set, replaces [Platform.isWindows] for [setTrafficBlock].
+  @visibleForTesting
+  static bool Function()? debugTrafficBlockPlatform;
+
+  /// When set, [setTrafficBlock] returns its code instead of calling the core.
+  @visibleForTesting
+  static Future<int> Function(String requestJson)? debugSetTrafficBlock;
 
   /// Whether the core opens [openLinkRelay]; false for a core without the
   /// export. Read without the session path [getCapabilitiesJson] takes, so it

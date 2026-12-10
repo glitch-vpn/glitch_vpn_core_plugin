@@ -23,7 +23,8 @@ enum GlitchVpnCoreFfiEventCode {
   logEvent(400),
   logError(401),
   connEvent(402),
-  hotspotSharingEvent(600);
+  hotspotSharingEvent(600),
+  trafficBlockEvent(601);
 
   const GlitchVpnCoreFfiEventCode(this.code);
   final int code;
@@ -64,6 +65,8 @@ enum GlitchVpnCoreFfiEventCode {
         return GlitchVpnCoreFfiEventCode.connEvent;
       case 600:
         return GlitchVpnCoreFfiEventCode.hotspotSharingEvent;
+      case 601:
+        return GlitchVpnCoreFfiEventCode.trafficBlockEvent;
       default:
         return GlitchVpnCoreFfiEventCode.logError;
     }
@@ -326,6 +329,20 @@ class GlitchVpnCoreFfi {
       return GlitchCoreBindings(
         _openLib(),
       ).SetHotspotSharing(requestPtr.cast());
+    } finally {
+      pkg.malloc.free(requestPtr);
+    }
+  }
+
+  // The service applies the block and returns; a pipe round trip there.
+  static Future<int> setTrafficBlock(String requestJson) =>
+      Isolate.run(() => _setTrafficBlockSync(requestJson));
+
+  @pragma('vm:entry-point')
+  static int _setTrafficBlockSync(String requestJson) {
+    final requestPtr = requestJson.toNativeUtf8();
+    try {
+      return GlitchCoreBindings(_openLib()).SetTrafficBlock(requestPtr.cast());
     } finally {
       pkg.malloc.free(requestPtr);
     }
