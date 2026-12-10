@@ -72,11 +72,14 @@ which server won.
 progress and its status alone. Every other refusal also sets `onStatusChanged`
 to error: for the plugin's own checks (`ENGINE_NOT_IN_BUILD`,
 `UNSUPPORTED_STRATEGY`, `ELEVATION_REQUIRED`, ...) the status reason is the
-exception's message; for Android's codes (`DENIED`, ...) and the engines'
+exception's message; for Android's codes (`DENIED`, `CONSENT_CLOSED_AT_ONCE`,
+...) and the engines'
 `*_START_FAILED` the exception keeps its source's message, and the status
-names the platform's code or the core's result. A start the core accepts can still fail afterwards — a bad link,
-missing geo files, a failed handshake — and that failure arrives on
-`onStatusChanged` only.
+names the platform's code or the core's result. `CONSENT_CLOSED_AT_ONCE` is
+the consent activity finishing cancelled within a second, which is another
+app set as always-on VPN. A cancel after that second stays `DENIED`. A start
+the core accepts can still fail afterwards — a bad link, missing geo files,
+a failed handshake — and that failure arrives on `onStatusChanged` only.
 
 `initialize()` does no network I/O and no work you have to sequence around. It
 also restores state: called over a tunnel that is still up — after a hot
@@ -218,9 +221,13 @@ tunnel runs.
 
 `vpnPermissionGranted` is whether this app may open a tunnel without asking:
 true, false, or null when the op cannot be read. `requestVpnPermission`
-shows the consent dialog. `batteryState` is `unrestricted`, `restricted` or
-`optimized`, or null when Android does not answer. Off Android the
-permission read is true and the battery state is unrestricted.
+shows the consent dialog and answers `granted`, `refused`, or `closedAtOnce`.
+`closedAtOnce` is the dialog finishing cancelled within a second of opening,
+which Android does when another app is the always-on VPN; a later cancel is
+`refused`. An answer that is not one of the three is `refused`. `batteryState`
+is `unrestricted`, `restricted` or `optimized`, or null when Android does not
+answer. Off Android the permission read is true, the request is `granted`,
+and the battery state is unrestricted.
 
 **Windows.** TUN mode needs elevation. `ensureAdmin()` first looks for the
 `GlitchVpnCore` system service that the core release ships: with it installed,
