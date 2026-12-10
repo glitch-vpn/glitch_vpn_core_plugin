@@ -50,7 +50,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
         @Volatile private var pendingTunnel: TunnelRequest? = null
         @Volatile private var pendingResult: Result? = null
-        @Volatile private var pendingPermissionOnlyResult: Result? = null
+        private val permissionOnlyConsent = ConsentRequest<Result>()
+        private val connectConsent = ConsentRequest<ConnectConsent>()
         @Volatile private var permissionOnlyConsentAt = 0L
         @Volatile private var connectConsentAt = 0L
 
@@ -177,27 +178,24 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
         binding.addActivityResultListener { requestCode, resultCode, _ ->
             if (requestCode == PERM_ONLY_VPN_REQ_CODE) {
-                pendingPermissionOnlyResult?.success(
+                permissionOnlyConsent.take()?.success(
                     consentAnswer(permissionOnlyConsentAt, resultCode),
                 )
-                pendingPermissionOnlyResult = null
                 true
             } else if (requestCode == reqCode.get()) {
-                val tunnel = pendingTunnel
+                val open = connectConsent.take()
                 val answer = consentAnswer(connectConsentAt, resultCode)
-                if (answer == ConsentClose.GRANTED && tunnel != null) {
-                    launchService(tunnel, pendingResult)
+                if (answer == ConsentClose.GRANTED && open != null) {
+                    launchService(open.tunnel, open.result)
                 } else if (answer == ConsentClose.CLOSED_AT_ONCE) {
-                    pendingResult?.error(
+                    open?.result?.error(
                         "CONSENT_CLOSED_AT_ONCE",
                         "VPN consent closed at once",
                         null,
                     )
                 } else {
-                    pendingResult?.error("DENIED", "User denied VPN permission", null)
+                    open?.result?.error("DENIED", "User denied VPN permission", null)
                 }
-                pendingTunnel = null
-                pendingResult = null
                 true
             } else false
         }
@@ -439,15 +437,12 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 val prepare = VpnService.prepare(ctx)
                 if (prepare != null) {
                     val act = activity ?: run { result.success(ConsentClose.REFUSED); return }
-                    if (pendingPermissionOnlyResult != null) {
-                        // A second start would time the dialog already on screen
-                        // from the later call, so a real cancel looks closed at once.
-                        result.success(ConsentClose.REFUSED)
-                        return
+                    val opened = permissionOnlyConsent.begin(result, {
+                        permissionOnlyConsentAt = SystemClock.elapsedRealtime()
+                    }) {
+                        act.startActivityForResult(prepare, PERM_ONLY_VPN_REQ_CODE)
                     }
-                    pendingPermissionOnlyResult = result
-                    permissionOnlyConsentAt = SystemClock.elapsedRealtime()
-                    act.startActivityForResult(prepare, PERM_ONLY_VPN_REQ_CODE)
+                    if (!opened) result.success(ConsentClose.REFUSED)
                     return
                 }
                 result.success(ConsentClose.GRANTED)
@@ -557,10 +552,14 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             val act = activity ?: run {
                 result?.error("NO_ACTIVITY", "Activity not attached", null); return
             }
-            pendingTunnel = tunnel
-            pendingResult = result
-            connectConsentAt = SystemClock.elapsedRealtime()
-            act.startActivityForResult(prepare, reqCode.get())
+            // A dialog that never opened is the same refusal connect() already reports.
+            val opened = connectConsent.beginReplacing(
+                ConnectConsent(tunnel, result),
+                { connectConsentAt = SystemClock.elapsedRealtime() },
+            ) {
+                act.startActivityForResult(prepare, reqCode.get())
+            }
+            if (!opened) result?.error("DENIED", "User denied VPN permission", null)
             return
         }
 
@@ -636,6 +635,11 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         ctx.startService(i)
     }
 }
+
+private class ConnectConsent(
+    val tunnel: TunnelRequest,
+    val result: Result?,
+)
 
 private class TunnelRequest(
     val addresses: Array<String>?,
