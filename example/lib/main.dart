@@ -269,6 +269,8 @@ class _CoreTestPageState extends State<CoreTestPage> {
   VpnAlwaysOn? _alwaysOn;
   bool _startWithSystem = false;
   bool? _vpnPermissionGranted;
+  String? _consentRequest;
+  bool _consentRequesting = false;
   VpnBatteryState? _batteryState;
   bool _inspector = false;
   String _logFilter = '';
@@ -383,6 +385,18 @@ class _CoreTestPageState extends State<CoreTestPage> {
     }
     if (!mounted) return;
     await _refreshSystemStartReads();
+  }
+
+  Future<void> _requestVpnConsent() async {
+    if (_consentRequesting) return;
+    setState(() => _consentRequesting = true);
+    try {
+      final answer = await GlitchVpnCore.requestVpnPermission();
+      if (!mounted) return;
+      setState(() => _consentRequest = answer.name);
+    } finally {
+      if (mounted) setState(() => _consentRequesting = false);
+    }
   }
 
   String _permissionLine(bool? granted) {
@@ -905,6 +919,15 @@ class _CoreTestPageState extends State<CoreTestPage> {
             _permissionLine(_vpnPermissionGranted),
             style: const TextStyle(fontSize: 12, color: Colors.grey),
           ),
+          TextButton(
+            onPressed: _consentRequesting ? null : _requestVpnConsent,
+            child: const Text('Request VPN consent'),
+          ),
+          if (_consentRequest != null)
+            Text(
+              'VPN consent request: $_consentRequest',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            ),
           Text(
             'Battery: ${_batteryState?.name ?? 'unknown'}',
             style: const TextStyle(fontSize: 12, color: Colors.grey),
