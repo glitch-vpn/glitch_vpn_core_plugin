@@ -172,10 +172,12 @@ traverse the tunnel — this is why the exit IP is resolved core-side.
 and when Android revokes the VPN. The handler takes a `VpnDisconnectSource`:
 `notification` is the notification's Disconnect, `takenOver` is a VPN
 network that is the default after the revoke (another VPN app established
-its own), and `revoked` is no such network within two seconds. That is the
-user turning the VPN off, and also another VPN that excludes this app, so
-its network cannot be seen. A source this version does not name is
-`notification`. The stored handler is a top-level or static function marked
+its own), and `revoked` is the wait ending with no VPN network as the
+default: none within two seconds, or one on the first look that then
+dropped. That is the user turning the VPN off, and also another VPN that
+excludes this app, so its network cannot be seen. A source this version
+does not name is `notification`. The stored handler is a top-level or
+static function marked
 `@pragma('vm:entry-point')`: the plugin keeps its callback handle and calls
 it when no isolate is up, including a system start's isolate, and passes
 the same source, so the app can record why the tunnel stopped. Without the

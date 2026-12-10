@@ -143,9 +143,10 @@ enum VpnDisconnectSource {
   /// The notification's Disconnect.
   notification,
 
-  /// Android revoked the tunnel and no VPN network was the default within
-  /// two seconds. The user turned it off, or another VPN excludes this app
-  /// so its network cannot be seen.
+  /// Android revoked the tunnel. The two-second wait ended with no VPN
+  /// network as the default: none showed up, or one was on the first look
+  /// and then dropped. The user turned it off, or another VPN excludes this
+  /// app so its network cannot be seen.
   revoked,
 
   /// Android revoked the tunnel and a VPN network is the default. Another

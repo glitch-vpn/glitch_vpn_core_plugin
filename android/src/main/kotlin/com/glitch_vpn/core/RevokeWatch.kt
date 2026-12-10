@@ -21,11 +21,9 @@ internal fun networkIsVpn(hasTransport: (Int) -> Boolean): Boolean =
 /**
  * After onRevoke, whether another VPN is now the default network.
  *
- * A VPN on the first look can be this app's own interface, which Android
- * has revoked and may not have dropped. Taken over is a VPN that appears
- * after a look with none, or one still there when the wait ends. None by
- * then is revoked. A VPN that excludes this app is not the default network
- * here, so the wait ends revoked.
+ * Taken over is a VPN that appears after a look with none, or one still
+ * there when the wait ends. None by then is revoked. A VPN that excludes
+ * this app is not the default network here, so the wait ends revoked.
  */
 internal class RevokeWatch(
     private val waitMs: Long = DisconnectSource.WAIT_MS,

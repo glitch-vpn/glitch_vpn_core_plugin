@@ -143,8 +143,10 @@ Future<void> exampleSystemStart(VpnSystemStart start) async {
 }
 
 // The notification's Disconnect, and Android revoking the tunnel. The source
-// is notification, revoked (no VPN is the default: the user turned it off, or
-// another VPN excludes this app), or takenOver (a VPN network is the default).
+// is notification, revoked (the wait ended with no VPN as the default: none
+// within two seconds, or one on the first look that then dropped; the user
+// turned it off, or another VPN excludes this app), or takenOver (a VPN
+// network is the default).
 // Top-level, so the headless engine can run it when the UI isolate is gone.
 @pragma('vm:entry-point')
 Future<void> exampleDisconnectPressed(VpnDisconnectSource source) async {
