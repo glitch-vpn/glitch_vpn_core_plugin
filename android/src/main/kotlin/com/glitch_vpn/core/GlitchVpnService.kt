@@ -941,7 +941,8 @@ class GlitchVpnService : VpnService() {
         safetyDelayMs: Long,
         session: Long,
     ): Int {
-        // A session that has already ended must not stop the next one.
+        // A second revoke or Disconnect of this session must not call the
+        // handler. A session that has already ended must not stop the next.
         if (sessionStops.claim(session, disconnectSource) == null) {
             return Service.START_STICKY
         }

@@ -27,6 +27,31 @@ internal class SessionStopTest {
     }
 
     @Test
+    fun theFirstSourceOfASessionIsTheOnlyCall() {
+        val sessions = SessionGeneration()
+        val stops = SessionStop(sessions)
+        val session = sessions.begin()
+        assertEquals(
+            DisconnectSource.NOTIFICATION,
+            stops.claim(session, DisconnectSource.NOTIFICATION),
+        )
+        assertNull(stops.claim(session, DisconnectSource.REVOKED))
+        assertNull(stops.claim(session, DisconnectSource.TAKEN_OVER))
+    }
+
+    @Test
+    fun aRevokeStandsWhenDisconnectFollows() {
+        val sessions = SessionGeneration()
+        val stops = SessionStop(sessions)
+        val session = sessions.begin()
+        assertEquals(
+            DisconnectSource.TAKEN_OVER,
+            stops.claim(session, DisconnectSource.TAKEN_OVER),
+        )
+        assertNull(stops.claim(session, DisconnectSource.NOTIFICATION))
+    }
+
+    @Test
     fun aSessionThatHasEndedIsNotStopped() {
         val sessions = SessionGeneration()
         val stops = SessionStop(sessions)
@@ -47,5 +72,6 @@ internal class SessionStopTest {
             DisconnectSource.NOTIFICATION,
             stops.claim(second, DisconnectSource.NOTIFICATION),
         )
+        assertNull(stops.claim(second, DisconnectSource.REVOKED))
     }
 }
