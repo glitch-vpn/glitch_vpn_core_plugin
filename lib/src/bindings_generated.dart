@@ -290,6 +290,17 @@ class GlitchCoreBindings {
   late final _SetHotspotSharing =
       _SetHotspotSharingPtr.asFunction<int Function(ffi.Pointer<ffi.Char>)>();
 
+  int SetTrafficBlock(ffi.Pointer<ffi.Char> cRequestJSON) {
+    return _SetTrafficBlock(cRequestJSON);
+  }
+
+  late final _SetTrafficBlockPtr =
+      _lookup<ffi.NativeFunction<ffi.Int Function(ffi.Pointer<ffi.Char>)>>(
+        'SetTrafficBlock',
+      );
+  late final _SetTrafficBlock =
+      _SetTrafficBlockPtr.asFunction<int Function(ffi.Pointer<ffi.Char>)>();
+
   int ListenStats(int delayMs) {
     return _ListenStats(delayMs);
   }
