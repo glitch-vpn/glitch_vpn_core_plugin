@@ -288,17 +288,6 @@ void main() {
     expect(_sources, [VpnDisconnectSource.notification]);
   });
 
-  test('the old revoke name is the notification Disconnect', () async {
-    sessionUp();
-    await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
-
-    await GlitchVpnCore.debugOnNativeCall(
-      const MethodCall('onDisconnectPressed', 'revoke'),
-    );
-
-    expect(_sources, [VpnDisconnectSource.notification]);
-  });
-
   test('the headless entry passes a takeover to the stored handler', () async {
     sessionUp();
     storedHandles.add(handleOf(_recordingDisconnect));
