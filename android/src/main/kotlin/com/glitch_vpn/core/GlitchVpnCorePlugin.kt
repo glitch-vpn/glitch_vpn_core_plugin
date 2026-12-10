@@ -18,6 +18,8 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
+import android.view.ViewTreeObserver
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -54,6 +56,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         private val connectConsent = ConsentRequest<ConnectConsent>()
         @Volatile private var permissionOnlyConsentAt = 0L
         @Volatile private var connectConsentAt = 0L
+        private var permissionOnlyFocus: ArmedConsentFocus? = null
+        private var connectFocus: ArmedConsentFocus? = null
 
         // The headless entry has no method-call argument, so it reads this.
         // Set only once that entry is actually started, so a later request
@@ -175,23 +179,36 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
         binding.addActivityResultListener { requestCode, resultCode, _ ->
             if (requestCode == PERM_ONLY_VPN_REQ_CODE) {
-                permissionOnlyConsent.take()?.success(
-                    consentAnswer(permissionOnlyConsentAt, resultCode),
-                )
+                val pending = permissionOnlyConsent.take()
+                val armed = permissionOnlyFocus
+                permissionOnlyFocus = null
+                if (pending != null) {
+                    pending.success(
+                        finishConsent(permissionOnlyConsentAt, resultCode, armed),
+                    )
+                } else {
+                    releaseConsentFocus(armed)
+                }
                 true
             } else if (requestCode == reqCode.get()) {
                 val open = connectConsent.take()
-                val answer = consentAnswer(connectConsentAt, resultCode)
-                if (answer == ConsentClose.GRANTED && open != null) {
-                    launchService(open.tunnel, open.result)
-                } else if (answer == ConsentClose.CLOSED_AT_ONCE) {
-                    open?.result?.error(
-                        "CONSENT_CLOSED_AT_ONCE",
-                        "VPN consent closed at once",
-                        null,
-                    )
+                val armed = connectFocus
+                connectFocus = null
+                if (open == null) {
+                    releaseConsentFocus(armed)
                 } else {
-                    open?.result?.error("DENIED", "User denied VPN permission", null)
+                    val answer = finishConsent(connectConsentAt, resultCode, armed)
+                    if (answer == ConsentClose.GRANTED) {
+                        launchService(open.tunnel, open.result)
+                    } else if (answer == ConsentClose.CLOSED_AT_ONCE) {
+                        open.result?.error(
+                            "CONSENT_CLOSED_AT_ONCE",
+                            "VPN consent closed at once",
+                            null,
+                        )
+                    } else {
+                        open.result?.error("DENIED", "User denied VPN permission", null)
+                    }
                 }
                 true
             } else false
@@ -436,10 +453,19 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     val act = activity ?: run { result.success(ConsentClose.REFUSED); return }
                     val opened = permissionOnlyConsent.begin(result, {
                         permissionOnlyConsentAt = SystemClock.elapsedRealtime()
+                        releaseConsentFocus(permissionOnlyFocus)
+                        permissionOnlyFocus = armConsentFocus(act)
                     }) {
                         act.startActivityForResult(prepare, PERM_ONLY_VPN_REQ_CODE)
                     }
-                    if (!opened) result.success(ConsentClose.REFUSED)
+                    if (!opened) {
+                        // A dialog already up did not run the stamp. A throw did.
+                        if (permissionOnlyConsent.pending == null) {
+                            releaseConsentFocus(permissionOnlyFocus)
+                            permissionOnlyFocus = null
+                        }
+                        result.success(ConsentClose.REFUSED)
+                    }
                     return
                 }
                 result.success(ConsentClose.GRANTED)
@@ -527,11 +553,51 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         return true
     }
 
-    private fun consentAnswer(startedAtElapsed: Long, resultCode: Int): String =
-        ConsentClose.classify(
-            resultCode,
-            SystemClock.elapsedRealtime() - startedAtElapsed,
-        )
+    // The 1000 ms rule is unchanged. This log is what the device walk compares
+    // with whether the activity window lost focus.
+    private fun finishConsent(
+        startedAtElapsed: Long,
+        resultCode: Int,
+        armed: ArmedConsentFocus?,
+    ): String {
+        val elapsedMs = SystemClock.elapsedRealtime() - startedAtElapsed
+        val lostFocus = releaseConsentFocus(armed)
+        Log.d(TAG, consentTimingMessage(elapsedMs, resultCode, lostFocus))
+        return ConsentClose.classify(resultCode, elapsedMs)
+    }
+
+    private fun armConsentFocus(act: Activity): ArmedConsentFocus? {
+        val decor = try {
+            act.window?.decorView
+        } catch (t: Throwable) {
+            Log.w(TAG, "consent focus watch: ${t.message}")
+            null
+        } ?: return null
+        val focus = ConsentFocus()
+        val listener = ViewTreeObserver.OnWindowFocusChangeListener { hasFocus ->
+            focus.onWindowFocusChanged(hasFocus)
+        }
+        return try {
+            decor.viewTreeObserver.addOnWindowFocusChangeListener(listener)
+            ArmedConsentFocus(focus, decor, listener)
+        } catch (t: Throwable) {
+            Log.w(TAG, "consent focus watch: ${t.message}")
+            null
+        }
+    }
+
+    private fun releaseConsentFocus(armed: ArmedConsentFocus?): Boolean {
+        if (armed == null) return false
+        try {
+            val observer = armed.decor.viewTreeObserver
+            if (observer.isAlive) {
+                observer.removeOnWindowFocusChangeListener(armed.listener)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "consent focus watch: ${t.message}")
+        }
+        return armed.focus.lostFocus
+    }
 
     private fun startVpnService(tunnel: TunnelRequest, result: Result?) {
         val ctx = appContext ?: run {
@@ -552,11 +618,19 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             // A dialog that never opened is the same refusal connect() already reports.
             val opened = connectConsent.beginReplacing(
                 ConnectConsent(tunnel, result),
-                { connectConsentAt = SystemClock.elapsedRealtime() },
+                {
+                    connectConsentAt = SystemClock.elapsedRealtime()
+                    releaseConsentFocus(connectFocus)
+                    connectFocus = armConsentFocus(act)
+                },
             ) {
                 act.startActivityForResult(prepare, reqCode.get())
             }
-            if (!opened) result?.error("DENIED", "User denied VPN permission", null)
+            if (!opened) {
+                releaseConsentFocus(connectFocus)
+                connectFocus = null
+                result?.error("DENIED", "User denied VPN permission", null)
+            }
             return
         }
 
@@ -636,6 +710,12 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 private class ConnectConsent(
     val tunnel: TunnelRequest,
     val result: Result?,
+)
+
+private class ArmedConsentFocus(
+    val focus: ConsentFocus,
+    val decor: View,
+    val listener: ViewTreeObserver.OnWindowFocusChangeListener,
 )
 
 private class TunnelRequest(
