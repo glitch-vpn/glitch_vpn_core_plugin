@@ -184,6 +184,7 @@ class GlitchVpnService : VpnService() {
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkFollow: DefaultNetworkFollow<Network>? = null
     private var followedNetwork: Network? = null
+    private var revokeWatch: RevokeWatch? = null
 
     override fun onBind(intent: Intent?): IBinder? = super.onBind(intent)
 
@@ -938,7 +939,8 @@ class GlitchVpnService : VpnService() {
         disconnectSource: String,
         safetyDelayMs: Long,
     ): Int {
-        Log.i(TAG, "$source received")
+        cancelRevokeWatch()
+        Log.i(TAG, "$source received: $disconnectSource")
         showDisconnecting()
         // Signal Dart/UI only - do not close the PFD here.
         GlitchVpnCorePlugin.notifyDisconnectPressed(disconnectSource)
@@ -966,7 +968,7 @@ class GlitchVpnService : VpnService() {
     private fun handleActionDisconnect(): Int {
         return requestCoreDisconnect(
             "ACTION_DISCONNECT",
-            GlitchVpnCorePlugin.DISCONNECT_SOURCE_NOTIFICATION,
+            DisconnectSource.NOTIFICATION,
             15_000,
         )
     }
@@ -974,14 +976,56 @@ class GlitchVpnService : VpnService() {
     override fun onRevoke() {
         Log.w(TAG, "VPN revoked by Android; requesting core disconnect")
         // Android calls this on a binder thread.
-        Handler(Looper.getMainLooper()).post {
-            stopFollowingDefaultNetwork()
-            requestCoreDisconnect(
-                "onRevoke",
-                GlitchVpnCorePlugin.DISCONNECT_SOURCE_REVOKE,
-                5_000,
-            )
+        mainHandler.post { disconnectForRevoke() }
+    }
+
+    // Another VPN can become the default a moment after the revoke. One that
+    // excludes this app never shows up, so the wait reports revoked.
+    private fun disconnectForRevoke() {
+        stopFollowingDefaultNetwork()
+        if (revokeWatch != null) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+            requestCoreDisconnect("onRevoke", DisconnectSource.REVOKED, 5_000)
+            return
         }
+        val session = sessions.current
+        val watch = RevokeWatch(
+            schedule = { delayMs, action ->
+                val posted = Runnable { action() }
+                mainHandler.postDelayed(posted, delayMs)
+                val cancel: () -> Unit = { mainHandler.removeCallbacks(posted) }
+                cancel
+            },
+            vpnIsDefault = { defaultIsVpn() },
+            onSource = { source ->
+                // A timer for a tunnel that has already ended must not stop the next one.
+                val current = sessions.isCurrent(session)
+                revokeWatch = null
+                if (!current) return@RevokeWatch
+                requestCoreDisconnect("onRevoke", source, 5_000)
+            },
+        )
+        revokeWatch = watch
+        watch.start()
+    }
+
+    private fun defaultIsVpn(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return try {
+            val network = cm.activeNetwork ?: return false
+            val caps = cm.getNetworkCapabilities(network) ?: return false
+            networkIsVpn { caps.hasTransport(it) }
+        } catch (t: Throwable) {
+            Log.w(TAG, "revoke vpn check: ${t.message}")
+            false
+        }
+    }
+
+    private fun cancelRevokeWatch() {
+        val watch = revokeWatch ?: return
+        revokeWatch = null
+        watch.stop()
     }
 
     private fun startHeadlessDisconnect(disconnectSource: String) {
@@ -1086,6 +1130,7 @@ class GlitchVpnService : VpnService() {
 
     override fun onDestroy() {
         super.onDestroy()
+        cancelRevokeWatch()
         stopFollowingDefaultNetwork()
         if (instance == this) instance = null
         inForeground = false

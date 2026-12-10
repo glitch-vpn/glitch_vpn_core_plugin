@@ -138,14 +138,19 @@ enum VpnSystemStart {
 
 /// Why [GlitchVpnCore.registerDisconnectPressedHandler] ran.
 ///
-/// Windows has no revoke. A source this version does not name arrives as
-/// [notification].
+/// A source this version does not name arrives as [notification].
 enum VpnDisconnectSource {
   /// The notification's Disconnect.
   notification,
 
-  /// Android revoked the tunnel. Another VPN app taking it is the usual cause.
-  revoke,
+  /// Android revoked the tunnel and no VPN network was the default within
+  /// two seconds. The user turned it off, or another VPN excludes this app
+  /// so its network cannot be seen.
+  revoked,
+
+  /// Android revoked the tunnel and a VPN network is the default. Another
+  /// VPN app established its own.
+  takenOver,
 }
 
 /// What Android's VPN consent dialog did.
@@ -934,8 +939,10 @@ class GlitchVpnCore {
   // does not know must not look like another VPN app taking the tunnel.
   static VpnDisconnectSource _disconnectSourceFrom(Object? raw) {
     switch (raw) {
-      case 'revoke':
-        return VpnDisconnectSource.revoke;
+      case 'revoked':
+        return VpnDisconnectSource.revoked;
+      case 'takenOver':
+        return VpnDisconnectSource.takenOver;
       default:
         return VpnDisconnectSource.notification;
     }
@@ -990,8 +997,10 @@ class GlitchVpnCore {
   static Future<void> debugRunSystemStart() => _runSystemStart();
 
   /// Notification Disconnect, and Android revoking the VPN. [handler] is told
-  /// which, as a [VpnDisconnectSource]. It runs in the isolate that registered
-  /// it. A stored handler is a top-level or static function marked
+  /// which, as a [VpnDisconnectSource]. A revoke is delivered within two
+  /// seconds, once it is clear whether a VPN network is the default. It runs
+  /// in the isolate that registered it. A stored handler is a top-level or
+  /// static function marked
   /// `@pragma('vm:entry-point')`. That runs when no isolate is up, and in a
   /// system-start isolate that registered none. Without the pragma a release
   /// build finds nothing and disconnects on its own. Registering a closure

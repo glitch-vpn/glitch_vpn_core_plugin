@@ -253,15 +253,27 @@ void main() {
     expect(_sources, [VpnDisconnectSource.notification]);
   });
 
-  test('the ui isolate is told about a revoke', () async {
+  test('the ui isolate is told about a takeover', () async {
     sessionUp();
     await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
 
     await GlitchVpnCore.debugOnNativeCall(
-      const MethodCall('onDisconnectPressed', 'revoke'),
+      const MethodCall('onDisconnectPressed', 'takenOver'),
     );
 
-    expect(_sources, [VpnDisconnectSource.revoke]);
+    expect(_sources, [VpnDisconnectSource.takenOver]);
+    expect(_disconnects, 0);
+  });
+
+  test('the ui isolate is told about a revoke with no VPN network', () async {
+    sessionUp();
+    await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
+
+    await GlitchVpnCore.debugOnNativeCall(
+      const MethodCall('onDisconnectPressed', 'revoked'),
+    );
+
+    expect(_sources, [VpnDisconnectSource.revoked]);
     expect(_disconnects, 0);
   });
 
@@ -276,7 +288,18 @@ void main() {
     expect(_sources, [VpnDisconnectSource.notification]);
   });
 
-  test('the headless entry passes a revoke to the stored handler', () async {
+  test('the old revoke name is the notification Disconnect', () async {
+    sessionUp();
+    await GlitchVpnCore.registerDisconnectPressedHandler(_recordingDisconnect);
+
+    await GlitchVpnCore.debugOnNativeCall(
+      const MethodCall('onDisconnectPressed', 'revoke'),
+    );
+
+    expect(_sources, [VpnDisconnectSource.notification]);
+  });
+
+  test('the headless entry passes a takeover to the stored handler', () async {
     sessionUp();
     storedHandles.add(handleOf(_recordingDisconnect));
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -284,15 +307,36 @@ void main() {
           if (call.method == 'disconnectPressedHandler') {
             return storedHandles.isEmpty ? null : storedHandles.last;
           }
-          if (call.method == 'disconnectPressedSource') return 'revoke';
+          if (call.method == 'disconnectPressedSource') return 'takenOver';
           return null;
         });
 
     await GlitchVpnCore.debugRunBackgroundDisconnect();
 
-    expect(_sources, [VpnDisconnectSource.revoke]);
+    expect(_sources, [VpnDisconnectSource.takenOver]);
     expect(_disconnects, 0);
   });
+
+  test(
+    'the headless entry passes a revoke with no VPN network to the stored handler',
+    () async {
+      sessionUp();
+      storedHandles.add(handleOf(_recordingDisconnect));
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            if (call.method == 'disconnectPressedHandler') {
+              return storedHandles.isEmpty ? null : storedHandles.last;
+            }
+            if (call.method == 'disconnectPressedSource') return 'revoked';
+            return null;
+          });
+
+      await GlitchVpnCore.debugRunBackgroundDisconnect();
+
+      expect(_sources, [VpnDisconnectSource.revoked]);
+      expect(_disconnects, 0);
+    },
+  );
 
   test(
     'a failed source read still runs the handler as the notification Disconnect',

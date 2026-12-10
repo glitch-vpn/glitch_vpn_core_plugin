@@ -55,13 +55,10 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         @Volatile private var permissionOnlyConsentAt = 0L
         @Volatile private var connectConsentAt = 0L
 
-        const val DISCONNECT_SOURCE_NOTIFICATION = "notification"
-        const val DISCONNECT_SOURCE_REVOKE = "revoke"
-
         // The headless entry has no method-call argument, so it reads this.
         // Set only once that entry is actually started, so a later request
         // that the open engine skips does not rewrite the source it is handling.
-        @Volatile private var headlessDisconnectSource: String = DISCONNECT_SOURCE_NOTIFICATION
+        @Volatile private var headlessDisconnectSource: String = DisconnectSource.NOTIFICATION
 
         fun noteHeadlessDisconnectSource(source: String) {
             headlessDisconnectSource = source
