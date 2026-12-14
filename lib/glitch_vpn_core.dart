@@ -2371,7 +2371,7 @@ class GlitchVpnCore {
   /// Windows kill switch, applied at once and kept across disconnect, quit
   /// and reboot. [localNetworks] defaults to true. [keepWithinSeconds], from
   /// 1 to 60, makes a turn-on wait; [keepTrial] set is the keep of that
-  /// trial, and it is sent only when [on] is true.
+  /// trial. Keep fields are sent only when [on] is true.
   /// A keep sent together with [keepWithinSeconds] is
   /// [TrafficBlockResult.badRequest]. Off Windows the result is
   /// [TrafficBlockResult.unsupported] and the core is not called. A core
@@ -2405,8 +2405,9 @@ class GlitchVpnCore {
   static bool get _trafficBlockOnWindows =>
       (debugTrafficBlockPlatform ?? () => Platform.isWindows)();
 
-  /// JSON of `SetTrafficBlock`. `keep` and `trial` go out only for a keep,
-  /// which is [keepTrial] set while [on] is true.
+  /// JSON of `SetTrafficBlock`. Keep fields go out only on a turn-on: the
+  /// core checks `keepWithinSeconds` before it acts on the value of `on`, so
+  /// one sent with a turn-off could refuse it.
   static String _trafficBlockRequestJson({
     required bool on,
     bool localNetworks = true,
@@ -2416,7 +2417,8 @@ class GlitchVpnCore {
     final fields = <String>[
       '"on":$on',
       '"localNetworks":$localNetworks',
-      if (keepWithinSeconds != null) '"keepWithinSeconds":$keepWithinSeconds',
+      if (on && keepWithinSeconds != null)
+        '"keepWithinSeconds":$keepWithinSeconds',
       if (on && keepTrial != null) '"keep":true',
       if (on && keepTrial != null) '"trial":$keepTrial',
     ];

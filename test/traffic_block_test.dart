@@ -83,8 +83,25 @@ void main() {
       expect(await sent(on: false, keepWithinSeconds: 15, keepTrial: 9), {
         'on': false,
         'localNetworks': true,
-        'keepWithinSeconds': 15,
       });
+    });
+
+    test('a turn-off with any keep value goes out as a plain off', () async {
+      for (final keepWithinSeconds in [0, 15, 61]) {
+        expect(
+          await sent(
+            on: false,
+            keepWithinSeconds: keepWithinSeconds,
+            keepTrial: 9,
+          ),
+          {'on': false, 'localNetworks': true},
+          reason: '$keepWithinSeconds',
+        );
+      }
+      expect(
+        await sent(on: false, localNetworks: false, keepWithinSeconds: 0),
+        {'on': false, 'localNetworks': false},
+      );
     });
   });
 
