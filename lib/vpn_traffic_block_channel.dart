@@ -50,8 +50,9 @@ enum TrafficBlockResult {
 /// [error] is null when the core sent none. [awaitingKeep] is the seconds
 /// left on the service's clock while a turn-on waits to be kept, and null
 /// when it is not waiting. [trial] is the id a keep sends back, null when
-/// there is none. Zero and a value that is not a non-negative integer read
-/// as absent. [notKept] is a turn-on the service put back, on that one
+/// there is none. It is an int: the core caps a trial at 2^53-1, so it
+/// fits. Zero and a value that is not a non-negative integer read as
+/// absent. [notKept] is a turn-on the service put back, on that one
 /// event. A missing field other than [on] takes the empty value; an unknown
 /// field is ignored. Null when [json] is not an object, or [on] is not a
 /// boolean.

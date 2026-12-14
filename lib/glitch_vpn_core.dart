@@ -2371,7 +2371,8 @@ class GlitchVpnCore {
   /// Windows kill switch, applied at once and kept across disconnect, quit
   /// and reboot. [localNetworks] defaults to true. [keepWithinSeconds], from
   /// 1 to 60, makes a turn-on wait; [keepTrial] set is the keep of that
-  /// trial. Keep fields are sent only when [on] is true.
+  /// trial. Keep fields are sent only when [on] is true. [keepTrial] is an
+  /// int: the core caps a trial at 2^53-1, so it fits.
   /// A keep sent together with [keepWithinSeconds] is
   /// [TrafficBlockResult.badRequest]. Off Windows the result is
   /// [TrafficBlockResult.unsupported] and the core is not called. A core

@@ -26,10 +26,15 @@ await GlitchVpnCore.setTrafficBlock(on: false);
 for a keep: the block is applied at once, and event 601 carries
 `awaitingKeep` (the seconds left on the service's clock) and `trial`.
 `keepTrial` set is a keep of that trial. It is sent only when `on` is true;
-with `on` false the call is a turn-off and names no keep. A keep sent
+with `on` false the call is a turn-off and names no keep. `keepTrial` and
+`trial` are ints. The core caps a trial at 2^53-1, so it fits. A keep sent
 together with `keepWithinSeconds` is a bad request. The service holds the
 timer. With no keep in time it puts the block back, and the event for that
 has `notKept` set.
+
+A debug build runs the core in-process. `SetTrafficBlock` there answers
+`noService` and no 601 comes. The hands-on check needs a profile or release
+example against an installed service.
 
 `TrafficBlockResult` is the core's code:
 
@@ -58,8 +63,9 @@ A code outside that list is `failed`.
 * `error` — null when the core sent none.
 * `awaitingKeep` — seconds left while a turn-on waits to be kept, null
   when it is not waiting.
-* `trial` — the id a keep sends back, null when there is none. Zero and a
-  value that is not a non-negative integer are absent.
+* `trial` — the id a keep sends back, an int the core caps at 2^53-1, null
+  when there is none. Zero and a value that is not a non-negative integer
+  are absent.
 * `notKept` — a turn-on the service put back, on that one event.
 
 The core sends 601 after every change, a repeat of the same state included,
