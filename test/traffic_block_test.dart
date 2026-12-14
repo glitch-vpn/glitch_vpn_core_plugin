@@ -106,12 +106,23 @@ void main() {
   });
 
   group('the result', () {
-    test('every core code', () async {
-      const results = TrafficBlockResult.values;
-      expect(results.map((r) => r.code), [0, 1, 2, 3, 4, 5, 6]);
-      for (final result in results) {
-        GlitchVpnCore.debugSetTrafficBlock = (_) async => result.code;
-        expect(await GlitchVpnCore.setTrafficBlock(on: true), result);
+    test('every core code is its own result', () async {
+      const named = <int, TrafficBlockResult>{
+        0: TrafficBlockResult.applied,
+        1: TrafficBlockResult.failed,
+        2: TrafficBlockResult.badRequest,
+        3: TrafficBlockResult.unsupported,
+        4: TrafficBlockResult.noService,
+        5: TrafficBlockResult.needsRestart,
+        6: TrafficBlockResult.notAutomatic,
+      };
+      expect(
+        TrafficBlockResult.values.map((result) => result.code).toList(),
+        named.keys.toList(),
+      );
+      for (final code in named.keys) {
+        GlitchVpnCore.debugSetTrafficBlock = (_) async => code;
+        expect(await GlitchVpnCore.setTrafficBlock(on: true), named[code]);
       }
     });
 
@@ -276,6 +287,56 @@ void main() {
       );
       await GlitchVpnCore.debugOnCoreEvent(504, '[xray] ended');
       expect(VpnTrafficBlockChannel.instance.value?.on, isTrue);
+    });
+
+    test('onTrafficBlockChanged delivers each 601, repeats included', () async {
+      final events = <TrafficBlockEvent>[];
+      final sub = GlitchVpnCore.instance.onTrafficBlockChanged.listen(
+        events.add,
+      );
+      const first = '{"on":true,"localNetworks":true,"trial":4}';
+      const second = '{"on":false,"localNetworks":false}';
+      await GlitchVpnCore.debugOnCoreEvent(601, first);
+      await GlitchVpnCore.debugOnCoreEvent(601, first);
+      await GlitchVpnCore.debugOnCoreEvent(601, second);
+      expect(events, hasLength(3));
+      expect(events[0].on, isTrue);
+      expect(events[0].trial, 4);
+      expect(events[1].on, isTrue);
+      expect(events[1].trial, 4);
+      expect(events[2].on, isFalse);
+      expect(events[2].localNetworks, isFalse);
+      await sub.cancel();
+    });
+
+    test('a null 601 payload is dropped', () async {
+      final events = <TrafficBlockEvent>[];
+      final sub = GlitchVpnCore.instance.onTrafficBlockChanged.listen(
+        events.add,
+      );
+      await GlitchVpnCore.debugOnCoreEvent(
+        601,
+        '{"on":true,"localNetworks":true,"trial":4}',
+      );
+      await GlitchVpnCore.debugOnCoreEvent(601, null);
+      expect(events, hasLength(1));
+      expect(events.single.trial, 4);
+      expect(VpnTrafficBlockChannel.instance.value?.trial, 4);
+      await sub.cancel();
+    });
+
+    test('502, 506 and 508 keep the last 601', () async {
+      await GlitchVpnCore.debugOnCoreEvent(
+        601,
+        '{"on":true,"localNetworks":false,"trial":2}',
+      );
+      await GlitchVpnCore.debugOnCoreEvent(502, '[xray] failed');
+      await GlitchVpnCore.debugOnCoreEvent(506, 'other core');
+      await GlitchVpnCore.debugOnCoreEvent(508, '[service] Reattached');
+      final event = VpnTrafficBlockChannel.instance.value;
+      expect(event?.on, isTrue);
+      expect(event?.localNetworks, isFalse);
+      expect(event?.trial, 2);
     });
   });
 
