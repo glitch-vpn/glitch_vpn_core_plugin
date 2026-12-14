@@ -2374,7 +2374,8 @@ class GlitchVpnCore {
   /// trial, and it is sent only when [on] is true.
   /// A keep sent together with [keepWithinSeconds] is
   /// [TrafficBlockResult.badRequest]. Off Windows the result is
-  /// [TrafficBlockResult.unsupported] and the core is not called.
+  /// [TrafficBlockResult.unsupported] and the core is not called. A core
+  /// without `SetTrafficBlock` answers the same.
   /// The result codes are [TrafficBlockResult].
   static Future<TrafficBlockResult> setTrafficBlock({
     required bool on,
@@ -2389,10 +2390,15 @@ class GlitchVpnCore {
       keepWithinSeconds: keepWithinSeconds,
       keepTrial: keepTrial,
     );
-    final code =
-        await (debugSetTrafficBlock ?? GlitchVpnCoreFfi.setTrafficBlock)(
-          request,
-        );
+    final int code;
+    try {
+      code = await (debugSetTrafficBlock ?? GlitchVpnCoreFfi.setTrafficBlock)(
+        request,
+      );
+    } on ArgumentError {
+      // The symbol lookup throws when this core has no SetTrafficBlock.
+      return TrafficBlockResult.unsupported;
+    }
     return TrafficBlockResult.fromCode(code);
   }
 

@@ -122,6 +122,16 @@ void main() {
         expect(called, isFalse);
       },
     );
+
+    test('a core without SetTrafficBlock answers unsupported', () async {
+      GlitchVpnCore.debugSetTrafficBlock = (_) {
+        throw ArgumentError("Failed to lookup symbol 'SetTrafficBlock'");
+      };
+      expect(
+        await GlitchVpnCore.setTrafficBlock(on: true),
+        TrafficBlockResult.unsupported,
+      );
+    });
   });
 
   group('TrafficBlockEvent.tryParse', () {
