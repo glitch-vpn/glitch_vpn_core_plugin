@@ -4,8 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core.dart';
 import 'package:glitch_vpn_core/vpn_traffic_block_channel.dart';
 
-/// Turns the Windows traffic block on with a 15s keep, shows 601's
-/// `awaitingKeep` counting down, and sends that trial back from Keep.
+/// Turns the Windows traffic block on, with or without a keep, and can leave
+/// local networks blocked. Reads 601 from [GlitchVpnCore.onTrafficBlockChanged],
+/// counts `awaitingKeep` down, and sends that trial back from Keep.
 class TrafficBlockCard extends StatefulWidget {
   const TrafficBlockCard({super.key});
 
@@ -15,19 +16,21 @@ class TrafficBlockCard extends StatefulWidget {
 
 class _TrafficBlockCardState extends State<TrafficBlockCard> {
   final _core = GlitchVpnCore.instance;
+  StreamSubscription<TrafficBlockEvent>? _events;
   Timer? _tick;
   int? _left;
   int? _armedKeep;
   int? _armedTrial;
   TrafficBlockResult? _result;
   bool? _supported;
+  bool _localNetworks = true;
   bool _busy = false;
   String? _callError;
 
   @override
   void initState() {
     super.initState();
-    _core.trafficBlockListenable.addListener(_onEvent);
+    _events = _core.onTrafficBlockChanged.listen(_onEvent);
     _arm(_core.trafficBlock);
     unawaited(_loadCapability());
   }
@@ -35,7 +38,7 @@ class _TrafficBlockCardState extends State<TrafficBlockCard> {
   @override
   void dispose() {
     _tick?.cancel();
-    _core.trafficBlockListenable.removeListener(_onEvent);
+    unawaited(_events?.cancel());
     super.dispose();
   }
 
@@ -44,8 +47,9 @@ class _TrafficBlockCardState extends State<TrafficBlockCard> {
     if (mounted) setState(() => _supported = supported);
   }
 
-  void _onEvent() {
-    _arm(_core.trafficBlock);
+  void _onEvent(TrafficBlockEvent event) {
+    if (!mounted) return;
+    _arm(event);
     setState(() {});
   }
 
@@ -111,6 +115,13 @@ class _TrafficBlockCardState extends State<TrafficBlockCard> {
                   'Traffic block (Windows)',
                   style: TextStyle(fontWeight: FontWeight.bold),
                 ),
+                const Text(
+                  'A debug build runs the core in-process, where '
+                  'SetTrafficBlock answers noService and no 601 comes. '
+                  'The hands-on check needs a profile or release example '
+                  'against an installed service.',
+                  style: TextStyle(fontSize: 11, color: Colors.grey),
+                ),
                 Text(
                   _supported == null
                       ? 'trafficBlock: …'
@@ -118,6 +129,17 @@ class _TrafficBlockCardState extends State<TrafficBlockCard> {
                   style: const TextStyle(fontSize: 11, color: Colors.grey),
                 ),
                 const SizedBox(height: 8),
+                Row(
+                  children: [
+                    const Text('localNetworks'),
+                    Switch(
+                      value: _localNetworks,
+                      onChanged: _busy
+                          ? null
+                          : (value) => setState(() => _localNetworks = value),
+                    ),
+                  ],
+                ),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -128,6 +150,18 @@ class _TrafficBlockCardState extends State<TrafficBlockCard> {
                           : () => _call(
                               () => GlitchVpnCore.setTrafficBlock(
                                 on: true,
+                                localNetworks: _localNetworks,
+                              ),
+                            ),
+                      child: const Text('Turn on'),
+                    ),
+                    FilledButton(
+                      onPressed: _busy
+                          ? null
+                          : () => _call(
+                              () => GlitchVpnCore.setTrafficBlock(
+                                on: true,
+                                localNetworks: _localNetworks,
                                 keepWithinSeconds: 15,
                               ),
                             ),
@@ -149,7 +183,10 @@ class _TrafficBlockCardState extends State<TrafficBlockCard> {
                       onPressed: _busy
                           ? null
                           : () => _call(
-                              () => GlitchVpnCore.setTrafficBlock(on: false),
+                              () => GlitchVpnCore.setTrafficBlock(
+                                on: false,
+                                localNetworks: _localNetworks,
+                              ),
                             ),
                       child: const Text('Turn off'),
                     ),
