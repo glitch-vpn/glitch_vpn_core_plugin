@@ -52,13 +52,14 @@ A code outside that list is `failed`.
 `TrafficBlockEvent`:
 
 * `on` — the block-all filters are in effect. Draw the switch from this,
-  not from the request that was sent.
+  not from the request that was sent. A 601 whose `on` is not a boolean is
+  dropped.
 * `localNetworks` — local networks are left reachable.
 * `error` — null when the core sent none.
 * `awaitingKeep` — seconds left while a turn-on waits to be kept, null
   when it is not waiting.
-* `trial` — the id a keep sends back, null when there is none. A value
-  that is not a non-negative integer is absent.
+* `trial` — the id a keep sends back, null when there is none. Zero and a
+  value that is not a non-negative integer are absent.
 * `notKept` — a turn-on the service put back, on that one event.
 
 The core sends 601 after every change, a repeat of the same state included,

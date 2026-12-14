@@ -50,10 +50,11 @@ enum TrafficBlockResult {
 /// [error] is null when the core sent none. [awaitingKeep] is the seconds
 /// left on the service's clock while a turn-on waits to be kept, and null
 /// when it is not waiting. [trial] is the id a keep sends back, null when
-/// there is none; a value that is not a non-negative integer reads as
-/// absent. [notKept] is a turn-on the service put back, on that one
-/// event. A missing field takes the empty value; an unknown field is
-/// ignored. Null only when [json] is not an object.
+/// there is none. Zero and a value that is not a non-negative integer read
+/// as absent. [notKept] is a turn-on the service put back, on that one
+/// event. A missing field other than [on] takes the empty value; an unknown
+/// field is ignored. Null when [json] is not an object, or [on] is not a
+/// boolean.
 class TrafficBlockEvent {
   final bool on;
   final bool localNetworks;
@@ -75,6 +76,8 @@ class TrafficBlockEvent {
     try {
       final m = jsonDecode(json);
       if (m is! Map) return null;
+      final on = m['on'];
+      if (on is! bool) return null;
       String? text(String key) {
         final v = m[key];
         if (v == null) return null;
@@ -82,24 +85,18 @@ class TrafficBlockEvent {
         return s.isEmpty ? null : s;
       }
 
-      int? counted(String key) {
+      int? positive(String key) {
         final v = m[key];
         if (v is! int || v <= 0) return null;
         return v;
       }
 
-      int? nonNegative(String key) {
-        final v = m[key];
-        if (v is! int || v < 0) return null;
-        return v;
-      }
-
       return TrafficBlockEvent(
-        on: m['on'] == true,
+        on: on,
         localNetworks: m['localNetworks'] == true,
         error: text('error'),
-        awaitingKeep: counted('awaitingKeep'),
-        trial: nonNegative('trial'),
+        awaitingKeep: positive('awaitingKeep'),
+        trial: positive('trial'),
         notKept: m['notKept'] == true,
       );
     } catch (_) {

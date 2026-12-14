@@ -193,10 +193,18 @@ void main() {
       expect(event.awaitingKeep, isNull);
       expect(event.trial, isNull);
       expect(event.notKept, isFalse);
+    });
 
-      final noOn = TrafficBlockEvent.tryParse('{"localNetworks":true}')!;
-      expect(noOn.on, isFalse);
-      expect(noOn.localNetworks, isTrue);
+    test('a 601 with no boolean on is dropped', () {
+      for (final json in [
+        '{"localNetworks":true}',
+        '{"on":null}',
+        '{"on":"true"}',
+        '{"on":1}',
+        '{"on":0}',
+      ]) {
+        expect(TrafficBlockEvent.tryParse(json), isNull, reason: json);
+      }
     });
 
     test('an unknown field is ignored', () {
@@ -208,12 +216,12 @@ void main() {
       expect(event.awaitingKeep, isNull);
     });
 
-    test('a zero count is absent, a zero trial is kept, and garbage is null', () {
+    test('a zero count and a zero trial are absent, and garbage is null', () {
       final event = TrafficBlockEvent.tryParse(
         '{"on":true,"localNetworks":true,"awaitingKeep":0,"trial":0,"error":""}',
       )!;
       expect(event.awaitingKeep, isNull);
-      expect(event.trial, 0);
+      expect(event.trial, isNull);
       expect(event.error, isNull);
       expect(TrafficBlockEvent.tryParse('not json'), isNull);
       expect(TrafficBlockEvent.tryParse('[1]'), isNull);
@@ -252,7 +260,9 @@ void main() {
         '{"on":true,"localNetworks":false}',
       );
       await GlitchVpnCore.debugOnCoreEvent(601, 'not json');
+      await GlitchVpnCore.debugOnCoreEvent(601, '{"localNetworks":true}');
       expect(VpnTrafficBlockChannel.instance.value?.localNetworks, isFalse);
+      expect(VpnTrafficBlockChannel.instance.value?.on, isTrue);
       expect(
         VpnTrafficBlockChannel.instance.listenable.value?.localNetworks,
         isFalse,
