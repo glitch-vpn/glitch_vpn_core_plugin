@@ -304,9 +304,14 @@ class _CoreTestPageState extends State<CoreTestPage> {
 
   Future<void> _init() async {
     await _ensureNotificationPermission();
-    await GlitchVpnCore.ensureAdmin();
     _configureCore();
-    await GlitchVpnCore.initialize();
+    await GlitchVpnCore.initialize(
+      useWindowsService: const bool.fromEnvironment(
+        'USE_WINDOWS_SERVICE',
+        defaultValue: true,
+      ),
+    );
+    await GlitchVpnCore.ensureAdmin();
     await GlitchVpnCore.registerSystemStartHandler(exampleSystemStart);
     await GlitchVpnCore.registerDisconnectPressedHandler(
       exampleDisconnectPressed,

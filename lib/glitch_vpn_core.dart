@@ -833,7 +833,8 @@ class GlitchVpnCore {
 
   static bool _handlerInstalled = false;
   static String? _activeTunnel;
-  static bool _ffiReady = false;
+  static Future<void>? _ffiInitialization;
+  static bool? _windowsServicePreference;
   static bool _coreUsesService = false;
   static Future<void> Function(VpnDisconnectSource)?
   _onDisconnectPressedHandler;
@@ -1190,27 +1191,20 @@ class GlitchVpnCore {
   @visibleForTesting
   static Future<void> debugOnNativeCall(MethodCall call) => _onNativeCall(call);
 
-  /// Idempotent; call on every UI restore.
-  static Future<void> initialize() async {
-    if (!_ffiReady) {
-      // Debug: in-process core (not the installed service). Before InitializeController.
-      if (kDebugMode && Platform.isWindows) {
-        GlitchVpnCoreFfi.instance.setUseServiceIPC(false);
-        _coreUsesService = false;
-      } else if (Platform.isWindows) {
-        _coreUsesService = true;
+  /// Idempotent. Call on UI restore. The first call decides whether the
+  /// Windows service may be used. Pass [useWindowsService] as `false` to run
+  /// the core in-process on Windows, as debug builds always do.
+  static Future<void> initialize({bool useWindowsService = true}) async {
+    final initialization = _ffiInitialization ??= _initializeFfi(
+      _windowsServicePreference ??= useWindowsService,
+    );
+    try {
+      await initialization;
+    } catch (_) {
+      if (identical(_ffiInitialization, initialization)) {
+        _ffiInitialization = null;
       }
-      // Before InitializeController (reads GLITCH_PPROF_ADDR).
-      const profilerAddress = String.fromEnvironment('GLITCH_PPROF_ADDR');
-      if (profilerAddress.isNotEmpty) {
-        GlitchVpnCoreFfi.instance.setEnvVar(
-          'GLITCH_PPROF_ADDR',
-          profilerAddress,
-        );
-      }
-      await GlitchVpnCoreFfi.instance.initialize();
-      if (Platform.isAndroid) await _setAndroidEngineHome();
-      _ffiReady = true;
+      rethrow;
     }
 
     if (!_handlerInstalled) {
@@ -1232,6 +1226,29 @@ class GlitchVpnCore {
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
       }
     } catch (_) {}
+  }
+
+  @visibleForTesting
+  static bool debugShouldUseWindowsService({
+    required bool useWindowsService,
+    required bool isDebug,
+  }) => useWindowsService && !isDebug;
+
+  static Future<void> _initializeFfi(bool useWindowsService) async {
+    if (Platform.isWindows) {
+      _coreUsesService = debugShouldUseWindowsService(
+        useWindowsService: useWindowsService,
+        isDebug: kDebugMode,
+      );
+      if (!_coreUsesService) GlitchVpnCoreFfi.instance.setUseServiceIPC(false);
+    }
+    // Before InitializeController (reads GLITCH_PPROF_ADDR).
+    const profilerAddress = String.fromEnvironment('GLITCH_PPROF_ADDR');
+    if (profilerAddress.isNotEmpty) {
+      GlitchVpnCoreFfi.instance.setEnvVar('GLITCH_PPROF_ADDR', profilerAddress);
+    }
+    await GlitchVpnCoreFfi.instance.initialize();
+    if (Platform.isAndroid) await _setAndroidEngineHome();
   }
 
   // Android has no directory the core could default to, and mihomo refuses a
@@ -1373,7 +1390,7 @@ class GlitchVpnCore {
   static Future<bool> ensureAdmin() async {
     if (!Platform.isWindows) return true;
 
-    // Debug runs in-process: a leftover installed service must not skip UAC.
+    // In-process cores need elevation even when the service is installed.
     if (_coreUsesService && await _isWindowsCoreServiceAvailable()) {
       return true;
     }

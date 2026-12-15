@@ -234,12 +234,15 @@ is `unrestricted`, `restricted` or `optimized`, or null when Android does not
 answer. Off Android the permission read is true, the request is `granted`,
 and the battery state is unrestricted.
 
-**Windows.** TUN mode needs elevation. `ensureAdmin()` first looks for the
-`GlitchVpnCore` system service that the core release ships: with it installed,
-the tunnel runs without a UAC prompt; without it, the process relaunches
-elevated. The build puts `glitch_vpn_core_service.exe` next to the app's
-executable; installing it as the service is the app installer's job. Debug
-builds always take the UAC route.
+**Windows.** TUN mode needs elevation. By default, `initialize()` allows a
+non-debug build to use the `GlitchVpnCore` system service. When the service is
+available, `ensureAdmin()` can use it to avoid a UAC prompt. A portable copy
+can call `initialize(useWindowsService: false)` to run the core in-process.
+The first call to `initialize()` decides. Debug builds also run in-process.
+For an in-process core, `ensureAdmin()` requests elevation even if the
+service is installed. The example accepts `--dart-define=USE_WINDOWS_SERVICE=false`
+to exercise that path. The build puts `glitch_vpn_core_service.exe` next to
+the app's executable. The app installer registers the service.
 
 The service admits only LocalSystem, the Administrators and the user at the
 console, on pipes it publishes under fresh names in
