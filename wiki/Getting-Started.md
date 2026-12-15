@@ -238,7 +238,7 @@ and the battery state is unrestricted.
 non-debug build to use the `GlitchVpnCore` system service. When the service is
 available, `ensureAdmin()` can use it to avoid a UAC prompt. A portable copy
 can call `initialize(useWindowsService: false)` to run the core in-process.
-The first call to `initialize()` decides. Debug builds also run in-process.
+The first successful core initialization decides. Debug builds also run in-process.
 For an in-process core, `ensureAdmin()` requests elevation even if the
 service is installed. The example accepts `--dart-define=USE_WINDOWS_SERVICE=false`
 to exercise that path. The build puts `glitch_vpn_core_service.exe` next to
