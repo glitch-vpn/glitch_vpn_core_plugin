@@ -425,6 +425,7 @@ void main() {
           if (results.length == 2) eventsDelivered.complete();
         }).asFuture<void>();
         final runId = await started.future;
+        expect(GlitchVpnCore.debugHasPingRun(runId), isTrue);
         await GlitchVpnCore.debugOnCoreEvent(305, 'not json');
         await GlitchVpnCore.debugOnCoreEvent(305, '[]');
         await emit(runId, {...result(0), 'delayMs': 'bad'});
@@ -435,10 +436,9 @@ void main() {
         await eventsDelivered.future;
         expect(results.map((ping) => ping.index), [2, 1]);
 
-        answer.complete(
-          jsonEncode([result(0), result(1), result(2), result(3)]),
-        );
+        answer.complete(jsonEncode([result(0), result(1), result(3)]));
         await done;
+        expect(GlitchVpnCore.debugHasPingRun(runId), isFalse);
         await emit(runId, result(0));
         expect(results.map((ping) => ping.index), [2, 1, 0, 3]);
         expect(results[0].delayMs, 42);
@@ -450,7 +450,7 @@ void main() {
       final requests = <Map<String, Object?>>[];
       GlitchVpnCore.debugMeasurePingsJsonProvider = (request) async {
         requests.add(jsonDecode(request) as Map<String, Object?>);
-        return '[]';
+        return jsonEncode([result(0)]);
       };
       await GlitchVpnCore.measurePings(
         ['a'],
@@ -498,6 +498,35 @@ void main() {
       );
     });
 
+    test('fails when the run finishes with missing indices', () async {
+      for (final indices in [
+        <int>[],
+        [0],
+        [0, 0],
+      ]) {
+        GlitchVpnCore.debugMeasurePingsJsonProvider = (_) async =>
+            jsonEncode(indices.map((index) => result(index)).toList());
+        await expectLater(
+          GlitchVpnCore.measurePings(['a', 'b']),
+          emitsInOrder([
+            if (indices.isNotEmpty)
+              isA<PingResult>().having((ping) => ping.index, 'index', 0),
+            emitsError(
+              isA<PlatformException>()
+                  .having((error) => error.code, 'code', 'PING_FAILED')
+                  .having(
+                    (error) => error.message,
+                    'message',
+                    'incomplete ping results',
+                  ),
+            ),
+            emitsDone,
+          ]),
+          reason: 'reply indices: $indices',
+        );
+      }
+    });
+
     test('reports unreadable answers as errors', () async {
       for (final garbage in [
         'not json',
@@ -541,40 +570,51 @@ void main() {
       );
     });
 
-    test('cancels its run and drops later events and the answer', () async {
-      final started = Completer<String>();
-      final answer = Completer<String>();
-      final cancels = <Object?>[];
-      GlitchVpnCore.debugMeasurePingsJsonProvider = (request) async {
-        final decoded = jsonDecode(request) as Map<String, Object?>;
-        if (decoded.containsKey('cancel')) {
-          cancels.add(decoded);
-          return '[]';
-        }
-        started.complete(decoded['runId'] as String);
-        return answer.future;
-      };
-      final first = Completer<void>();
-      final results = <int>[];
-      final subscription = GlitchVpnCore.measurePings(['a', 'b']).listen((
-        ping,
-      ) {
-        results.add(ping.index);
-        first.complete();
-      });
-      final runId = await started.future;
-      await emit(runId, result(0));
-      await first.future;
+    testWidgets(
+      'unregisters on cancel and stops retrying after a short reply',
+      (tester) async {
+        final started = Completer<String>();
+        final answer = Completer<String>();
+        final cancels = <Object?>[];
+        GlitchVpnCore.debugMeasurePingsJsonProvider = (request) async {
+          final decoded = jsonDecode(request) as Map<String, Object?>;
+          if (decoded.containsKey('cancel')) {
+            cancels.add(decoded);
+            return '[]';
+          }
+          started.complete(decoded['runId'] as String);
+          return answer.future;
+        };
+        final first = Completer<void>();
+        final results = <int>[];
+        final subscription = GlitchVpnCore.measurePings(['a', 'b']).listen((
+          ping,
+        ) {
+          results.add(ping.index);
+          first.complete();
+        });
+        final runId = await started.future;
+        await emit(runId, result(0));
+        await first.future;
 
-      await subscription.cancel();
-      expect(cancels, [
-        {'cancel': runId},
-      ]);
-      await emit(runId, result(1));
-      answer.complete(jsonEncode([result(0), result(1)]));
-      await Future<void>.delayed(Duration.zero);
-      expect(results, [0]);
-    });
+        await subscription.cancel();
+        expect(cancels, [
+          {'cancel': runId},
+        ]);
+        expect(GlitchVpnCore.debugHasPingRun(runId), isFalse);
+        await emit(runId, result(1));
+        await tester.pump();
+        expect(results, [0]);
+
+        answer.complete('[]');
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 101));
+        expect(cancels, [
+          {'cancel': runId},
+        ]);
+        expect(results, [0]);
+      },
+    );
 
     test('retries cancellation if the run has yet to answer', () async {
       final answer = Completer<String>();

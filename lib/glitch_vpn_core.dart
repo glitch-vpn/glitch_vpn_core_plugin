@@ -2484,11 +2484,14 @@ class GlitchVpnCore {
 
   static final _pingRuns = <String, void Function(PingResult)>{};
 
+  @visibleForTesting
+  static bool debugHasPingRun(String runId) => _pingRuns.containsKey(runId);
+
   /// Measures url-test latency through each link without connecting a tunnel.
   /// The single-subscription stream starts on listen, emits each index once
   /// and closes on the core's reply. Cancelling the subscription stops the run.
-  /// A failed link carries [PingResult.error]. A refused run emits a
-  /// [PlatformException] with code `PING_FAILED` and the core's reason.
+  /// A failed link carries [PingResult.error]. A refusal or an incomplete run
+  /// emits a [PlatformException] with code `PING_FAILED`.
   /// [engine] pins the engine. With [timeoutMs] or [concurrency] omitted,
   /// the core uses a 5000 ms timeout or estimates concurrency from free memory.
   static Stream<PingResult> measurePings(
@@ -2566,6 +2569,12 @@ class GlitchVpnCore {
           }
           // The worker's reply can arrive before events posted on the status port.
           results.cast<PingResult>().forEach(deliver);
+          if (seen.length != requestedLinks.length) {
+            throw PlatformException(
+              code: 'PING_FAILED',
+              message: 'incomplete ping results',
+            );
+          }
         } catch (error, stack) {
           if (_pingRuns.containsKey(runId)) controller.addError(error, stack);
         } finally {
