@@ -20,6 +20,7 @@ enum GlitchVpnCoreFfiEventCode {
   statsError(301),
   serverEvent(302),
   ipEvent(303),
+  pingResultEvent(305),
   logEvent(400),
   logError(401),
   connEvent(402),
@@ -57,6 +58,8 @@ enum GlitchVpnCoreFfiEventCode {
         return GlitchVpnCoreFfiEventCode.serverEvent;
       case 303:
         return GlitchVpnCoreFfiEventCode.ipEvent;
+      case 305:
+        return GlitchVpnCoreFfiEventCode.pingResultEvent;
       case 400:
         return GlitchVpnCoreFfiEventCode.logEvent;
       case 401:
@@ -238,7 +241,7 @@ class GlitchVpnCoreFfi {
 
   // Blocks up to the per-link timeout - keep off the UI isolate.
   static Future<String> measurePings(String requestJson) =>
-      Isolate.run(() => _callJsonExportSync('MeasurePings', requestJson, '[]'));
+      Isolate.run(() => _callJsonExportSync('MeasurePings', requestJson, ''));
 
   // In this process on every platform, Windows included: a link check is not
   // a service command. Keep both engines' builds off the UI isolate.

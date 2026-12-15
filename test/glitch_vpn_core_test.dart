@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -390,53 +391,124 @@ void main() {
   group('measurePings', () {
     tearDown(() => GlitchVpnCore.debugMeasurePingsJsonProvider = null);
 
-    test('returns a result per link', () async {
-      GlitchVpnCore.debugMeasurePingsJsonProvider = (_) async =>
-          '[{"index":0,"engine":"xray","alive":true,"delayMs":42},'
-          '{"index":1,"engine":"xray","alive":false,"error":"timeout"}]';
-      final results = await GlitchVpnCore.measurePings(['a', 'b']);
-      expect(results, hasLength(2));
-      expect(results[0].delayMs, 42);
-      expect(results[1].error, 'timeout');
-    });
+    Map<String, Object?> result(int index, {int delayMs = 42}) => {
+      'index': index,
+      'engine': 'xray',
+      'alive': delayMs >= 0,
+      'delayMs': delayMs,
+      if (delayMs < 0) 'error': 'timeout',
+    };
+
+    Future<void> emit(String runId, Map<String, Object?> value) =>
+        GlitchVpnCore.debugOnCoreEvent(
+          305,
+          jsonEncode({...value, 'runId': runId}),
+        );
 
     test(
-      'names the pinned engine in the request, and none without one',
+      'yields events in arrival order and fills in from the answer',
       () async {
-        final requests = <Map<String, Object?>>[];
-        GlitchVpnCore.debugMeasurePingsJsonProvider = (request) async {
-          requests.add(jsonDecode(request) as Map<String, Object?>);
-          return '[]';
+        final started = Completer<String>();
+        final answer = Completer<String>();
+        final eventsDelivered = Completer<void>();
+        GlitchVpnCore.debugMeasurePingsJsonProvider = (request) {
+          started.complete(jsonDecode(request)['runId'] as String);
+          return answer.future;
         };
-        await GlitchVpnCore.measurePings(['a'], engine: VpnEngine.mihomo);
-        await GlitchVpnCore.measurePings(['a']);
-        expect(requests[0]['engine'], 'mihomo');
-        expect(requests[1].containsKey('engine'), isFalse);
+
+        final stream = GlitchVpnCore.measurePings(['a', 'b', 'c', 'd']);
+        expect(started.isCompleted, isFalse);
+        expect(stream.isBroadcast, isFalse);
+        final results = <PingResult>[];
+        final done = stream.listen((ping) {
+          results.add(ping);
+          if (results.length == 2) eventsDelivered.complete();
+        }).asFuture<void>();
+        final runId = await started.future;
+        await GlitchVpnCore.debugOnCoreEvent(305, 'not json');
+        await GlitchVpnCore.debugOnCoreEvent(305, '[]');
+        await emit(runId, {...result(0), 'delayMs': 'bad'});
+        await emit('another run', result(0));
+        await emit(runId, result(2));
+        await emit(runId, result(1, delayMs: -1)..remove('delayMs'));
+        await emit(runId, result(2));
+        await eventsDelivered.future;
+        expect(results.map((ping) => ping.index), [2, 1]);
+
+        answer.complete(
+          jsonEncode([result(0), result(1), result(2), result(3)]),
+        );
+        await done;
+        await emit(runId, result(0));
+        expect(results.map((ping) => ping.index), [2, 1, 0, 3]);
+        expect(results[0].delayMs, 42);
+        expect(results[1].error, 'timeout');
       },
     );
 
-    test('throws with the core reason when it refuses the run', () async {
+    test('sends only the options given and a fresh run ID', () async {
+      final requests = <Map<String, Object?>>[];
+      GlitchVpnCore.debugMeasurePingsJsonProvider = (request) async {
+        requests.add(jsonDecode(request) as Map<String, Object?>);
+        return '[]';
+      };
+      await GlitchVpnCore.measurePings(
+        ['a'],
+        engine: VpnEngine.mihomo,
+        probeUrl: 'https://example.com/probe',
+        timeoutMs: 123,
+        concurrency: 0,
+      ).drain<void>();
+      await GlitchVpnCore.measurePings(['a']).drain<void>();
+      expect(requests[0], {
+        'links': ['a'],
+        'runId': isA<String>().having(
+          (id) => id.isNotEmpty,
+          'isNotEmpty',
+          true,
+        ),
+        'engine': 'mihomo',
+        'probeUrl': 'https://example.com/probe',
+        'timeoutMs': 123,
+        'concurrency': 0,
+      });
+      expect(requests[1], {
+        'links': ['a'],
+        'runId': isNot(requests[0]['runId']),
+      });
+    });
+
+    test('reports a refusal with the core reason and then closes', () async {
       GlitchVpnCore.debugMeasurePingsJsonProvider = (_) async =>
           '{"error":"invalid character looking for beginning of value"}';
       await expectLater(
         GlitchVpnCore.measurePings(['a']),
-        throwsA(
-          isA<PlatformException>()
-              .having((e) => e.code, 'code', 'PING_FAILED')
-              .having(
-                (e) => e.message,
-                'message',
-                contains('invalid character'),
-              ),
-        ),
+        emitsInOrder([
+          emitsError(
+            isA<PlatformException>()
+                .having((e) => e.code, 'code', 'PING_FAILED')
+                .having(
+                  (e) => e.message,
+                  'message',
+                  contains('invalid character'),
+                ),
+          ),
+          emitsDone,
+        ]),
       );
     });
 
-    test('throws on garbage rather than reporting no results', () async {
-      for (final garbage in ['not json', '{}', '42']) {
+    test('reports unreadable answers as errors', () async {
+      for (final garbage in [
+        'not json',
+        '{}',
+        '42',
+        '[null]',
+        '[{"index":0}]',
+      ]) {
         GlitchVpnCore.debugMeasurePingsJsonProvider = (_) async => garbage;
         await expectLater(
-          GlitchVpnCore.measurePings(['a']),
+          GlitchVpnCore.measurePings(['a']).toList(),
           throwsA(
             isA<PlatformException>().having(
               (e) => e.code,
@@ -447,6 +519,88 @@ void main() {
           reason: garbage,
         );
       }
+    });
+
+    test('reports a reply that the export cannot decode as an error', () async {
+      GlitchVpnCore.debugMeasurePingsJsonProvider = (_) async =>
+          throw const FormatException('invalid UTF-8');
+      await expectLater(
+        GlitchVpnCore.measurePings(['a']),
+        emitsInOrder([
+          emitsError(
+            isA<PlatformException>()
+                .having((error) => error.code, 'code', 'PING_FAILED')
+                .having(
+                  (error) => error.message,
+                  'message',
+                  'unreadable ping results',
+                ),
+          ),
+          emitsDone,
+        ]),
+      );
+    });
+
+    test('cancels its run and drops later events and the answer', () async {
+      final started = Completer<String>();
+      final answer = Completer<String>();
+      final cancels = <Object?>[];
+      GlitchVpnCore.debugMeasurePingsJsonProvider = (request) async {
+        final decoded = jsonDecode(request) as Map<String, Object?>;
+        if (decoded.containsKey('cancel')) {
+          cancels.add(decoded);
+          return '[]';
+        }
+        started.complete(decoded['runId'] as String);
+        return answer.future;
+      };
+      final first = Completer<void>();
+      final results = <int>[];
+      final subscription = GlitchVpnCore.measurePings(['a', 'b']).listen((
+        ping,
+      ) {
+        results.add(ping.index);
+        first.complete();
+      });
+      final runId = await started.future;
+      await emit(runId, result(0));
+      await first.future;
+
+      await subscription.cancel();
+      expect(cancels, [
+        {'cancel': runId},
+      ]);
+      await emit(runId, result(1));
+      answer.complete(jsonEncode([result(0), result(1)]));
+      await Future<void>.delayed(Duration.zero);
+      expect(results, [0]);
+    });
+
+    test('retries cancellation if the run has yet to answer', () async {
+      final answer = Completer<String>();
+      var cancelCount = 0;
+      GlitchVpnCore.debugMeasurePingsJsonProvider = (request) async {
+        if (jsonDecode(request)['cancel'] != null) {
+          if (++cancelCount == 2) answer.complete('[]');
+          return '[]';
+        }
+        return answer.future;
+      };
+      final subscription = GlitchVpnCore.measurePings(['a']).listen(null);
+      await subscription.cancel();
+      expect(cancelCount, 1);
+      await answer.future;
+      expect(cancelCount, 2);
+    });
+
+    test('closes an empty run without calling the export', () async {
+      GlitchVpnCore.debugMeasurePingsJsonProvider = (_) async {
+        fail('empty runs do not call the export');
+      };
+      final stream = GlitchVpnCore.measurePings([]);
+      expect(stream.isBroadcast, isFalse);
+      await expectLater(stream, emitsDone);
+      expect(() => stream.listen(null), throwsStateError);
     });
   });
 

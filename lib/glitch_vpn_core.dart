@@ -2247,6 +2247,10 @@ class GlitchVpnCore {
           );
         } catch (_) {}
         break;
+      case GlitchVpnCoreFfiEventCode.pingResultEvent:
+        final event = PingResult._tryParseEvent(msg?.toString() ?? '');
+        if (event != null) _pingRuns[event.runId]?.call(event.result);
+        break;
       case GlitchVpnCoreFfiEventCode.connEvent:
         final conn = VpnConnEvent.tryParse(msg as String);
         if (conn != null) VpnConnChannel.instance.emit(conn);
@@ -2461,45 +2465,103 @@ class GlitchVpnCore {
   static Future<String> Function(String requestJson)?
   debugMeasurePingsJsonProvider;
 
-  /// Url-test latency per link (through that server). No engine/admin/TUN needed.
-  /// A link that fails carries its own [PingResult.error]; a run the core
-  /// refuses as a whole throws [PlatformException] `PING_FAILED` with the
-  /// core's reason as the message. With [engine], every link is measured on
-  /// that engine alone, and a link it cannot carry comes back not alive with
-  /// the core's reason, never measured on another engine.
-  static Future<List<PingResult>> measurePings(
+  static final _pingRuns = <String, void Function(PingResult)>{};
+
+  /// Measures url-test latency through each link without connecting a tunnel.
+  /// The single-subscription stream starts on listen, emits each index once
+  /// and closes on the core's reply. Cancelling the subscription stops the run.
+  /// A failed link carries [PingResult.error]. A refused run emits a
+  /// [PlatformException] with code `PING_FAILED` and the core's reason.
+  /// [engine] pins the engine. With [timeoutMs] or [concurrency] omitted,
+  /// the core uses a 5000 ms timeout or estimates concurrency from free memory.
+  static Stream<PingResult> measurePings(
     List<String> links, {
     String? probeUrl,
-    int timeoutMs = 5000,
-    int concurrency = 8,
     VpnEngine? engine,
-  }) async {
-    if (links.isEmpty) return const <PingResult>[];
-    final request = jsonEncode({
-      if (engine != null) 'engine': engine.name,
-      'links': links,
-      if (probeUrl != null && probeUrl.trim().isNotEmpty) 'probeUrl': probeUrl,
-      'timeoutMs': timeoutMs,
-      'concurrency': concurrency,
-    });
-    final raw =
-        await (debugMeasurePingsJsonProvider?.call(request) ??
-            GlitchVpnCoreFfi.measurePings(request));
-    Object? decoded;
-    try {
-      decoded = jsonDecode(raw);
-    } catch (_) {}
-    if (decoded is List) {
-      return decoded
-          .whereType<Map>()
-          .map(PingResult.fromJson)
-          .toList(growable: false);
-    }
-    throw _coreRefusal(
-      decoded,
-      code: 'PING_FAILED',
-      unreadable: 'unreadable ping results',
+    int? timeoutMs,
+    int? concurrency,
+  }) {
+    final requestedLinks = List<String>.of(links);
+    late final StreamController<PingResult> controller;
+    Future<void> Function()? cancelRun;
+    controller = StreamController<PingResult>(
+      onListen: () async {
+        if (requestedLinks.isEmpty) {
+          unawaited(controller.close());
+          return;
+        }
+        final runId = _randomCred(16);
+        final call =
+            debugMeasurePingsJsonProvider ?? GlitchVpnCoreFfi.measurePings;
+        final seen = <int>{};
+        var finished = false;
+        Timer? cancelRetry;
+        bool inRange(PingResult result) =>
+            result.index >= 0 && result.index < requestedLinks.length;
+        void deliver(PingResult result) {
+          if (inRange(result) && seen.add(result.index)) controller.add(result);
+        }
+
+        Future<void> requestCancel(String request) async {
+          await call(request);
+          // Cancellation can reach the core before the worker registers its run.
+          if (!finished) {
+            cancelRetry = Timer(const Duration(milliseconds: 100), () {
+              requestCancel(request).ignore();
+            });
+          }
+        }
+
+        _pingRuns[runId] = deliver;
+        cancelRun = () {
+          _pingRuns.remove(runId);
+          return requestCancel(jsonEncode({'cancel': runId}));
+        };
+
+        try {
+          Object? decoded;
+          try {
+            final raw = await call(
+              jsonEncode({
+                'links': requestedLinks,
+                'runId': runId,
+                if (engine != null) 'engine': engine.name,
+                if (probeUrl != null && probeUrl.trim().isNotEmpty)
+                  'probeUrl': probeUrl,
+                'timeoutMs': ?timeoutMs,
+                'concurrency': ?concurrency,
+              }),
+            );
+            if (!_pingRuns.containsKey(runId)) return;
+            decoded = jsonDecode(raw);
+          } on FormatException {
+            decoded = null;
+          }
+          final results = decoded is List
+              ? decoded.map(PingResult._tryFromMap).toList()
+              : null;
+          if (results == null || results.any((r) => r == null || !inRange(r))) {
+            throw _coreRefusal(
+              decoded,
+              code: 'PING_FAILED',
+              unreadable: 'unreadable ping results',
+            );
+          }
+          // The worker's reply can arrive before events posted on the status port.
+          results.cast<PingResult>().forEach(deliver);
+        } catch (error, stack) {
+          if (_pingRuns.containsKey(runId)) controller.addError(error, stack);
+        } finally {
+          finished = true;
+          cancelRetry?.cancel();
+          cancelRun = null;
+          _pingRuns.remove(runId);
+          unawaited(controller.close());
+        }
+      },
+      onCancel: () => cancelRun?.call(),
     );
+    return controller.stream;
   }
 
   /// Answers the link check instead of the native library when set, so the
@@ -2889,6 +2951,34 @@ class PingResult {
         ? json['error'].toString()
         : null,
   );
+
+  static PingResult? _tryFromMap(Object? value) {
+    if (value is! Map) return null;
+    final alive = value['alive'];
+    final delayMs = value['delayMs'];
+    final error = value['error'];
+    if (value['index'] is! int ||
+        value['engine'] is! String ||
+        alive is! bool ||
+        (delayMs is! int && (alive || delayMs != null)) ||
+        (error != null && error is! String)) {
+      return null;
+    }
+    return PingResult.fromJson(value);
+  }
+
+  static ({String runId, PingResult result})? _tryParseEvent(String json) {
+    try {
+      final value = jsonDecode(json);
+      if (value is! Map) return null;
+      final runId = value['runId'];
+      if (runId is! String || runId.isEmpty) return null;
+      final result = _tryFromMap(value);
+      return result == null ? null : (runId: runId, result: result);
+    } on FormatException {
+      return null;
+    }
+  }
 }
 
 /// A pool-refusal code from [GlitchVpnCore.checkLinks]. [none] is an empty

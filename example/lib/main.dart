@@ -283,7 +283,8 @@ class _CoreTestPageState extends State<CoreTestPage> {
 
   String? _connectRefusal;
 
-  bool _pinging = false;
+  StreamSubscription<PingResult>? _pingSubscription;
+  bool get _pinging => _pingSubscription != null;
   List<PingResult>? _pingResults;
   String? _pingError;
 
@@ -596,32 +597,39 @@ class _CoreTestPageState extends State<CoreTestPage> {
         .toList();
   }
 
-  Future<void> _measurePings() async {
+  void _measurePings() {
     final links = _linksFromConfig();
     if (links.isEmpty) return;
-    setState(() {
-      _pinging = true;
-      _pingResults = null;
-      _pingError = null;
-    });
     final probe = _probeUrlCtrl.text.trim();
-    List<PingResult>? results;
-    String? error;
-    try {
-      results = await GlitchVpnCore.measurePings(
-        links,
-        probeUrl: probe.isEmpty ? null : probe,
-        timeoutMs: 5000,
-      );
-    } on PlatformException catch (e) {
-      error = '${e.code}: ${e.message ?? ''}';
-    }
-    if (!mounted) return;
     setState(() {
-      _pinging = false;
-      _pingResults = results;
-      _pingError = error;
+      _pingResults = [];
+      _pingError = null;
+      _pingSubscription =
+          GlitchVpnCore.measurePings(
+            links,
+            probeUrl: probe.isEmpty ? null : probe,
+          ).listen(
+            (result) {
+              if (mounted) setState(() => _pingResults!.add(result));
+            },
+            onError: (Object error) {
+              if (!mounted) return;
+              setState(() {
+                _pingError = error is PlatformException
+                    ? '${error.code}: ${error.message ?? ''}'
+                    : '$error';
+              });
+            },
+            onDone: () {
+              if (mounted) setState(() => _pingSubscription = null);
+            },
+          );
     });
+  }
+
+  void _stopPings() {
+    _pingSubscription?.cancel().ignore();
+    setState(() => _pingSubscription = null);
   }
 
   Future<void> _checkLinks() async {
@@ -770,6 +778,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
 
   @override
   void dispose() {
+    _pingSubscription?.cancel().ignore();
     unawaited(_relay?.close());
     _relayUrlCtrl.dispose();
     _logSub?.cancel();
@@ -1870,9 +1879,9 @@ class _CoreTestPageState extends State<CoreTestPage> {
                   child: CircularProgressIndicator(strokeWidth: 2),
                 ),
               TextButton.icon(
-                onPressed: _pinging ? null : _measurePings,
-                icon: const Icon(Icons.speed),
-                label: const Text('Measure'),
+                onPressed: _pinging ? _stopPings : _measurePings,
+                icon: Icon(_pinging ? Icons.stop : Icons.speed),
+                label: Text(_pinging ? 'Stop' : 'Measure'),
               ),
             ],
           ),
@@ -1925,8 +1934,8 @@ class _CoreTestPageState extends State<CoreTestPage> {
               _pingError!,
               style: const TextStyle(color: Colors.red, fontSize: 11),
             ),
-          if (_pingResults != null && _pingResults!.isEmpty)
-            const Text('no links', style: TextStyle(color: Colors.grey)),
+          if (!_pinging && _pingError == null && _pingResults?.isEmpty == true)
+            const Text('no results', style: TextStyle(color: Colors.grey)),
           if (_pingResults != null) ..._pingResults!.map(_pingRow),
         ],
       ),

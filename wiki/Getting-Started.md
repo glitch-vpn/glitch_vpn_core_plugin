@@ -301,8 +301,15 @@ reply, and `timeoutMs` bounds a dial on mihomo only. Any other failure throws
 
 ## What else is there
 
-`measurePings(links)` for url-test latency without connecting (a link that
-fails carries its own `error`; a run the core refuses throws `PING_FAILED`);
+`GlitchVpnCore.measurePings(links)` starts on listen and streams url-test
+results without connecting. Call `initialize()` first to attach the status
+port for live results. Each result identifies the link by its zero-based
+`index`. Take `.toList()` to collect results in delivery order, or cancel
+the subscription to stop the run. A failed link carries its own `error`.
+A refused run emits `PING_FAILED` with the core's reason and closes.
+Omit `timeoutMs` for the core's 5000 ms timeout, and omit `concurrency`
+or pass `0` to let the core choose from available memory.
+
 `listInstalledApps` / `appIcons` / `pickExecutable` for building a
 split-tunneling picker; `setConnectionInspector` for a per-connection event
 stream; `setLogsVerbosity` and `setMemoryLimit`; `availableEngines()` to hide
