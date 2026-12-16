@@ -91,12 +91,18 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 ## 4. Core contract essentials
 
 - Event codes: 300 stats, 301 statsError, 302 server, 303 ip, 400/401 logs,
-  402 conn, 500–507 engine lifecycle, 508 service reattached (a restarted
-  service), 600 hotspot sharing, 601 traffic block. Payload shapes live in the core's
+  402 conn, 500–507 engine lifecycle, 508 service reattached (the
+  client subscribed to the service again), 509 service gone (its process
+  ended), 600 hotspot sharing, 601 traffic block. Payload shapes live in the core's
   `CLAUDE.md` §4 — that table is canonical.
 - On reattach (hot restart, app relaunch over a live tunnel, Windows service)
   the core **replays** connected + 302 + 303 + stats when the status port is
   registered — `initialize()` is all an app needs to restore state.
+- 508 and 509 are facts about the Windows service, not about a session.
+  `_reconcileSession` asks the service which engine runs and decides, under
+  the transition lock. Result 2 of `EngineStart` and `EngineIsRunning` is a
+  service that did not answer; `ActiveEngine` reads it as no engine, so no
+  session is ended on its word.
 - Proxy mode (`proxyPort`) has no TUN and no elevation.
 - Validate `balancerStrategy`/`fingerprint`/`domainStrategy` via
   `balancerStrategiesFor` / `fingerprintsFor` / `domainStrategiesFor` before

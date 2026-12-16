@@ -16,6 +16,7 @@ enum GlitchVpnCoreFfiEventCode {
   engineConflictOtherCore(506),
   engineStopRejectedNotRunning(507),
   serviceReattached(508),
+  serviceGone(509),
   statsEvent(300),
   statsError(301),
   serverEvent(302),
@@ -50,6 +51,8 @@ enum GlitchVpnCoreFfiEventCode {
         return GlitchVpnCoreFfiEventCode.engineStopRejectedNotRunning;
       case 508:
         return GlitchVpnCoreFfiEventCode.serviceReattached;
+      case 509:
+        return GlitchVpnCoreFfiEventCode.serviceGone;
       case 300:
         return GlitchVpnCoreFfiEventCode.statsEvent;
       case 301:
@@ -76,7 +79,14 @@ enum GlitchVpnCoreFfiEventCode {
   }
 }
 
+/// What a caller sets on the core and a restarted Windows service has lost.
+enum CoreSetting { logsVerbosity, connectionInspector, memoryLimit }
+
 class GlitchVpnCoreFfi {
+  /// `EngineStart` did not reach the Windows service, or its answer did not
+  /// arrive; `EngineIsRunning` answers it when the service said nothing.
+  static const serviceUnavailable = 2;
+
   static Future<void> preloadInBackground() => Isolate.run(_backgroundOpen);
 
   @pragma('vm:entry-point')
@@ -231,6 +241,28 @@ class GlitchVpnCoreFfi {
     }
   }
 
+  /// The one of [engineIds] that runs, empty when none does, and null when the
+  /// Windows service did not answer, which [activeEngine] reads as none.
+  static Future<String?> askRunningEngine(List<String> engineIds) =>
+      Isolate.run(() => _askRunningEngineSync(engineIds));
+
+  @pragma('vm:entry-point')
+  static String? _askRunningEngineSync(List<String> engineIds) {
+    final bindings = GlitchCoreBindings(_openLib());
+    var answered = true;
+    for (final engineId in engineIds) {
+      final enginePtr = engineId.toNativeUtf8();
+      try {
+        final result = bindings.EngineIsRunning(enginePtr.cast());
+        if (result == 0) return engineId;
+        if (result == serviceUnavailable) answered = false;
+      } finally {
+        pkg.malloc.free(enginePtr);
+      }
+    }
+    return answered ? '' : null;
+  }
+
   String activeEngine() {
     try {
       return _consumeCString(_bindings.ActiveEngine(), '');
@@ -371,28 +403,29 @@ class GlitchVpnCoreFfi {
     _bindings.SetTun2SocksConfig(mtu, udpTimeoutSeconds);
   }
 
-  void setMemoryLimit(int bytes) {
+  static void applySetting(CoreSetting setting, int value) {
     try {
-      _bindings.SetMemoryLimit(bytes);
+      final bindings = GlitchCoreBindings(_openLib());
+      switch (setting) {
+        case CoreSetting.logsVerbosity:
+          bindings.SetStatusVerbosity(value);
+        case CoreSetting.connectionInspector:
+          bindings.SetConnInspector(value);
+        case CoreSetting.memoryLimit:
+          bindings.SetMemoryLimit(value);
+      }
     } catch (_) {}
   }
+
+  static Future<void> applySettingInBackground(
+    CoreSetting setting,
+    int value,
+  ) => Isolate.run(() => applySetting(setting, value));
 
   // Call before [initialize].
   void setUseServiceIPC(bool enabled) {
     try {
       _bindings.SetUseServiceIPC(enabled ? 1 : 0);
-    } catch (_) {}
-  }
-
-  void setStatusVerbosity(int level) {
-    try {
-      _bindings.SetStatusVerbosity(level);
-    } catch (_) {}
-  }
-
-  void setConnInspector(bool enabled) {
-    try {
-      _bindings.SetConnInspector(enabled ? 1 : 0);
     } catch (_) {}
   }
 

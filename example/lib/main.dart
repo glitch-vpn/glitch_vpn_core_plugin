@@ -223,6 +223,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
   String _fingerprint = '';
   bool _proxyMode = false;
   bool _proxyAuth = true;
+  bool _allowElevation = true;
   bool _resolveExternalIp = true;
 
   VpnEngine _engine = VpnEngine.xray;
@@ -570,6 +571,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
             ? (int.tryParse(_proxyPortCtrl.text.trim()) ?? 10808)
             : null,
         proxyAuth: _proxyAuth,
+        allowElevation: _allowElevation,
         // Empty → plugin generates random creds (read via proxyCredentials).
         proxyUser: _proxyUserCtrl.text.trim().isEmpty
             ? null
@@ -1262,6 +1264,13 @@ class _CoreTestPageState extends State<CoreTestPage> {
               ),
               const Text('Proxy mode (no TUN)'),
               const SizedBox(width: 8),
+              if (!_proxyMode) ...[
+                Switch(
+                  value: _allowElevation,
+                  onChanged: (v) => setState(() => _allowElevation = v),
+                ),
+                const Text('Allow elevation'),
+              ],
               if (_proxyMode)
                 SizedBox(
                   width: 90,

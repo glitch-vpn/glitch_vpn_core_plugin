@@ -71,8 +71,8 @@ which server won.
 `code` says why; the method lists them all. `BUSY` leaves the session in
 progress and its status alone. Every other refusal also sets `onStatusChanged`
 to error: for the plugin's own checks (`ENGINE_NOT_IN_BUILD`,
-`UNSUPPORTED_STRATEGY`, `ELEVATION_REQUIRED`, ...) the status reason is the
-exception's message; for Android's codes (`DENIED`, `CONSENT_CLOSED_AT_ONCE`,
+`UNSUPPORTED_STRATEGY`, `ELEVATION_REQUIRED`, `SERVICE_NOT_RUNNING`, ...) the
+status reason is the exception's message; for Android's codes (`DENIED`, `CONSENT_CLOSED_AT_ONCE`,
 ...) and the engines'
 `*_START_FAILED` the exception keeps its source's message, and the status
 names the platform's code or the core's result. `CONSENT_CLOSED_AT_ONCE` is
@@ -243,6 +243,19 @@ For an in-process core, `ensureAdmin()` requests elevation even if the
 service is installed. The example accepts `--dart-define=USE_WINDOWS_SERVICE=false`
 to exercise that path. The build puts `glitch_vpn_core_service.exe` next to
 the app's executable. The app installer registers the service.
+
+When the service stops or restarts under a session, the session ends with the
+status `error` and the reason `service stopped`, which stands until the next
+connect or disconnect, or until the service turns out to run a session. The
+logs' verbosity, the connection inspector and the memory limit your app set are
+set again on the service that comes back.
+
+A connect nobody is there to confirm passes `allowElevation: false`. It never
+shows the administrator prompt and neither starts nor stops an engine in this
+process: when the service does not run, or goes away during the start,
+`connect()` throws `SERVICE_NOT_RUNNING` with the same status. With the default
+`true`, a service that goes away during the start is `*_START_FAILED` with the
+reason `service stopped`. Proxy mode and other platforms ignore the argument.
 
 The service admits only LocalSystem, the Administrators and the user at the
 console, on pipes it publishes under fresh names in

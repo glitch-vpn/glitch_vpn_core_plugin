@@ -835,6 +835,7 @@ class GlitchVpnCore {
   static String? _activeTunnel;
   static Future<void>? _ffiInitialization;
   static bool _coreUsesService = false;
+  static bool _proxySession = false;
   static Future<void> Function(VpnDisconnectSource)?
   _onDisconnectPressedHandler;
 
@@ -1219,10 +1220,13 @@ class GlitchVpnCore {
       final active =
           (debugActiveEngine ?? GlitchVpnCoreFfi.instance.activeEngine)();
       if (active.isNotEmpty) {
+        if (_activeTunnel == null) _proxySession = false;
         _activeTunnel = active;
         VpnStatusChannel.instance.emit(VpnStatus.connected);
         GlitchVpnCoreFfi.instance.listenStats(1000);
-      } else {
+      } else if (!_serviceStopped && !(_sessionHeld && _sessionInService)) {
+        // A service that does not answer reads as no engine too, so a session
+        // it carries ends in _reconcileSession only.
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
       }
     } catch (_) {}
@@ -1247,11 +1251,16 @@ class GlitchVpnCore {
   static void debugResetInitialization() {
     _ffiInitialization = null;
     _coreUsesService = false;
+    _proxySession = false;
+    _coreSettings.clear();
   }
+
+  static bool get _isWindows =>
+      debugWindowsInitialization != null || Platform.isWindows;
 
   static Future<void> _initializeFfi(bool useWindowsService) async {
     final override = debugWindowsInitialization;
-    final isWindows = override != null || Platform.isWindows;
+    final isWindows = _isWindows;
     final usesService =
         isWindows &&
         debugShouldUseWindowsService(
@@ -1296,7 +1305,7 @@ class GlitchVpnCore {
       _ch.invokeMethod<String>('getPlatformVersion');
 
   static Future<bool> _isWindowsCoreServiceAvailable() async {
-    if (!Platform.isWindows) return false;
+    if (!_isWindows) return false;
     try {
       final ok = await _ch.invokeMethod<bool>('serviceAvailable');
       return ok ?? false;
@@ -1395,21 +1404,21 @@ class GlitchVpnCore {
       VpnConsentAnswer.tryParse(raw) ?? VpnConsentAnswer.refused;
 
   static Future<bool> isAdmin() async {
-    if (!Platform.isWindows) return true;
+    if (!_isWindows) return true;
     final ok = await _ch.invokeMethod<bool>('checkAdmin');
     return ok ?? false;
   }
 
   /// True when elevation launched a new process (this one will exit).
   static Future<bool> requestAdmin() async {
-    if (!Platform.isWindows) return true;
+    if (!_isWindows) return true;
     final launched = await _ch.invokeMethod<bool>('requestAdmin');
     return launched ?? false;
   }
 
   /// False if UAC was triggered and this process is about to exit.
   static Future<bool> ensureAdmin() async {
-    if (!Platform.isWindows) return true;
+    if (!_isWindows) return true;
 
     // In-process cores need elevation even when the service is installed.
     if (_coreUsesService && await _isWindowsCoreServiceAvailable()) {
@@ -1531,6 +1540,10 @@ class GlitchVpnCore {
   ///   refused before anything starts.
   /// - `ELEVATION_REQUIRED`: Windows without admin rights; [ensureAdmin] may
   ///   already be relaunching the app elevated.
+  /// - `SERVICE_NOT_RUNNING`: Windows with [allowElevation] false, and the
+  ///   service does not run or went away during the start. There was no
+  ///   administrator prompt and no engine was started or stopped in this
+  ///   process. The reason is `service stopped`.
   /// - `PREPARE_TUNNEL_FAILED`: Android gave no TUN fd.
   ///
   /// The exception carries its source's own message:
@@ -1541,7 +1554,8 @@ class GlitchVpnCore {
   ///   activity finishing cancelled within 500 ms, which is another app
   ///   set as always-on VPN. A later cancel stays `DENIED`.
   /// - `XRAY_START_FAILED`, `MIHOMO_START_FAILED`: the
-  ///   core refused the start; the status reason is its result code.
+  ///   core refused the start; the status reason is its result code, or
+  ///   `service stopped` when the Windows service went away during it.
   ///
   /// [notification] is shown on Android and ignored elsewhere.
   Future<void> connect({
@@ -1591,6 +1605,9 @@ class GlitchVpnCore {
     String fingerprint = '', // one of [fingerprintsFor]; empty keeps link's
     // External-IP resolution through the tunnel → [onExternalIpChanged].
     bool resolveExternalIp = true,
+    // Windows, not in proxy mode: false connects through the running service
+    // or throws SERVICE_NOT_RUNNING.
+    bool allowElevation = true,
   }) async {
     await _withTransitionLock(() async {
       await awaitStopReported();
@@ -1695,6 +1712,7 @@ class GlitchVpnCore {
             xudpConcurrency: xudpConcurrency,
             fingerprint: fingerprint,
             resolveExternalIp: resolveExternalIp,
+            allowElevation: allowElevation,
           );
           break;
         case VpnEngine.mihomo:
@@ -1722,6 +1740,7 @@ class GlitchVpnCore {
             livenessStallSec: livenessStallSec,
             fingerprint: fingerprint,
             resolveExternalIp: resolveExternalIp,
+            allowElevation: allowElevation,
           );
           break;
       }
@@ -1796,6 +1815,198 @@ class GlitchVpnCore {
     );
   }
 
+  static const _serviceStoppedReason = 'service stopped';
+  static const _serviceAskInterval = Duration(milliseconds: 250);
+
+  // The core says an engine's own failure, or that the process is gone, well
+  // within this.
+  static const _startCheckLimit = Duration(seconds: 3);
+
+  /// How many service processes the core has said are gone.
+  static int _goneServices = 0;
+
+  static bool get _sessionInService => _coreUsesService && !_proxySession;
+
+  static bool get _sessionHeld {
+    final status = VpnStatusChannel.instance.value.status;
+    return status == VpnStatus.connecting || status == VpnStatus.connected;
+  }
+
+  static bool get _serviceStopped {
+    final last = VpnStatusChannel.instance.value;
+    return last.status == VpnStatus.error &&
+        last.reason == _serviceStoppedReason;
+  }
+
+  static Future<void> _endSessionOfStoppedService() async {
+    _clearStopPending();
+    _activeTunnel = null;
+    VpnStatusChannel.instance.emit(
+      VpnStatus.error,
+      reason: _serviceStoppedReason,
+    );
+    _resetSessionChannels();
+    await _stopTunnelSilently();
+  }
+
+  static Future<String?> _askRunningEngine() async {
+    try {
+      return await (debugAskRunningEngine ?? GlitchVpnCoreFfi.askRunningEngine)(
+        [for (final engine in VpnEngine.values) engine.name],
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Compares the status with what the service runs, after any connect or
+  /// disconnect under way. Without an answer it asks again, with the lock
+  /// released in between; with [processGone] no answer is the session's end.
+  static Future<void> _reconcileSession({bool processGone = false}) async {
+    while (true) {
+      final settled = await _withTransitionLock(() async {
+        if (!_sessionInService || !(_sessionHeld || _serviceStopped)) {
+          return true;
+        }
+        final engine = await _askRunningEngine();
+        if (engine == null && !processGone) return !_sessionHeld;
+        if (engine == null || engine.isEmpty) {
+          if (_sessionHeld) await _endSessionOfStoppedService();
+        } else {
+          final connecting =
+              VpnStatusChannel.instance.value.status == VpnStatus.connecting;
+          if (_serviceStopped) {
+            _activeTunnel = engine;
+            VpnStatusChannel.instance.emit(VpnStatus.connected);
+          } else if (!connecting) {
+            return true;
+          }
+          // The core replays the session to a port it registers: its events
+          // can have passed before the client was attached.
+          (debugReclaimStatus ?? GlitchVpnCoreFfi.instance.reclaimStatus)();
+        }
+        return true;
+      });
+      if (settled) return;
+      await Future<void>.delayed(_serviceAskInterval);
+    }
+  }
+
+  /// Ends a stop whose report passed before the client was attached. Outside
+  /// the lock, as a connect may hold it waiting for this end. The service says
+  /// that no engine runs only once the adapter is closed.
+  static Future<void> _reconcileStop() async {
+    bool stopping() =>
+        _sessionInService &&
+        VpnStatusChannel.instance.value.status == VpnStatus.disconnecting;
+    while (stopping()) {
+      final engine = await _askRunningEngine();
+      if (engine != null) {
+        if (engine.isEmpty && stopping()) await _finalizeStuckStop();
+        return;
+      }
+      await Future<void>.delayed(_serviceAskInterval);
+    }
+  }
+
+  static bool _reattaching = false;
+  static bool _reattachedAgain = false;
+
+  static Future<void> _onServiceReattached() async {
+    _reattachedAgain = true;
+    if (_reattaching) return;
+    _reattaching = true;
+    try {
+      while (_reattachedAgain) {
+        _reattachedAgain = false;
+        for (final setting in CoreSetting.values) {
+          await _restoreSetting(setting);
+        }
+        await _reconcileStop();
+        await _reconcileSession();
+        VpnHotspotChannel.instance.coreReattached();
+      }
+    } finally {
+      _reattaching = false;
+    }
+  }
+
+  // The caller may set a newer value while this one is on its way.
+  static Future<void> _restoreSetting(CoreSetting setting) async {
+    int? sent;
+    while (_coreSettings[setting] != sent) {
+      sent = _coreSettings[setting];
+      try {
+        await (debugApplySetting ?? GlitchVpnCoreFfi.applySettingInBackground)(
+          setting,
+          sent!,
+        );
+      } catch (_) {}
+    }
+  }
+
+  static Future<void> _claimSessionHost({
+    required bool proxyMode,
+    required bool allowElevation,
+  }) async {
+    _proxySession = proxyMode;
+    if (proxyMode) return;
+    if (allowElevation || !_isWindows) {
+      if (!await ensureAdmin()) throw _refuseNotElevated();
+      return;
+    }
+    if (_coreUsesService && await _isWindowsCoreServiceAvailable()) return;
+    await _endSessionOfStoppedService();
+    throw PlatformException(
+      code: 'SERVICE_NOT_RUNNING',
+      message: _serviceStoppedReason,
+    );
+  }
+
+  static Future<void> _startEngine(
+    String engine, {
+    required bool allowElevation,
+    required Future<int> Function() start,
+  }) async {
+    final goneServices = _goneServices;
+    final res = await _awaitWithErrorStatus('EngineStart', start);
+    if (res == 0) _activeTunnel = engine;
+    final failed = '${engine.toUpperCase()}_START_FAILED';
+    if (_sessionInService &&
+        (res == GlitchVpnCoreFfi.serviceUnavailable ||
+            res == 0 && !await _startedSessionStands(goneServices))) {
+      await _endSessionOfStoppedService();
+      throw PlatformException(
+        code: allowElevation ? failed : 'SERVICE_NOT_RUNNING',
+        message: _serviceStoppedReason,
+      );
+    }
+    if (res != 0) {
+      VpnStatusChannel.instance.emit(
+        VpnStatus.error,
+        reason: 'EngineStart=$res',
+      );
+      throw PlatformException(
+        code: failed,
+        message: 'EngineStart($engine)=$res',
+      );
+    }
+  }
+
+  // A start the service accepted can have no engine behind it for two reasons:
+  // the engine failed, which its own event says, or the process ended.
+  static Future<bool> _startedSessionStands(int goneServices) async {
+    final limit = _now().add(_startCheckLimit);
+    while (true) {
+      final running = await _askRunningEngine();
+      if (running != null && running.isNotEmpty) return true;
+      if (_goneServices != goneServices) return false;
+      if (!_sessionHeld) return true;
+      if (_now().isAfter(limit)) return running == null;
+      await Future<void>.delayed(_serviceAskInterval);
+    }
+  }
+
   // Listeners must not show the previous session's data while a new tunnel
   // is coming up.
   static void _resetSessionChannels() {
@@ -1866,13 +2077,15 @@ class GlitchVpnCore {
     int? xudpConcurrency,
     String fingerprint = '',
     bool resolveExternalIp = true,
+    bool allowElevation = true,
   }) async {
     await initialize();
     // Proxy mode exposes a loopback SOCKS - no TUN, so no admin/prepareTunnel.
     final proxyMode = proxyPort != null;
-    if (!proxyMode) {
-      if (!await ensureAdmin()) throw _refuseNotElevated();
-    }
+    await _claimSessionHost(
+      proxyMode: proxyMode,
+      allowElevation: allowElevation,
+    );
 
     final effectiveDns = (dnsAddress ?? _config.dnsAddress).trim();
     final effectiveLog = logLevel ?? _config.logLevel;
@@ -1902,10 +2115,12 @@ class GlitchVpnCore {
     }
     _withErrorStatus(
       'SetTun2SocksConfig',
-      () => GlitchVpnCoreFfi.instance.setTun2SocksConfig(
-        mtu: effectiveTunMtu,
-        udpTimeoutSeconds: effectiveTunUdpTimeoutSeconds,
-      ),
+      () =>
+          (debugSetTun2SocksConfig ??
+          GlitchVpnCoreFfi.instance.setTun2SocksConfig)(
+            mtu: effectiveTunMtu,
+            udpTimeoutSeconds: effectiveTunUdpTimeoutSeconds,
+          ),
     );
 
     final opts = <String, String>{...?routing?.toOpts()};
@@ -1938,9 +2153,10 @@ class GlitchVpnCore {
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
     _applyIpResolveOpts(opts, resolveExternalIp: resolveExternalIp);
 
-    final res = await _awaitWithErrorStatus(
-      'EngineStart',
-      () => GlitchVpnCoreFfi.instance.engineStart(
+    await _startEngine(
+      'xray',
+      allowElevation: allowElevation,
+      start: () => (debugEngineStart ?? GlitchVpnCoreFfi.instance.engineStart)(
         'xray',
         config: config,
         tunFd: fd,
@@ -1950,18 +2166,6 @@ class GlitchVpnCore {
         dnsConfig: dns?.toJson(),
       ),
     );
-    if (res == 0) {
-      _activeTunnel = 'xray';
-    } else {
-      VpnStatusChannel.instance.emit(
-        VpnStatus.error,
-        reason: 'EngineStart=$res',
-      );
-      throw PlatformException(
-        code: 'XRAY_START_FAILED',
-        message: 'EngineStart(xray)=$res',
-      );
-    }
   }
 
   Future<void> _connectMihomoCore(
@@ -1988,13 +2192,15 @@ class GlitchVpnCore {
     int? livenessStallSec,
     String fingerprint = '',
     bool resolveExternalIp = true,
+    bool allowElevation = true,
   }) async {
     await initialize();
     // Proxy mode exposes a loopback mixed inbound - no TUN, so no admin/prepareTunnel.
     final proxyMode = proxyPort != null;
-    if (!proxyMode) {
-      if (!await ensureAdmin()) throw _refuseNotElevated();
-    }
+    await _claimSessionHost(
+      proxyMode: proxyMode,
+      allowElevation: allowElevation,
+    );
 
     final effectiveDns = (dnsAddress ?? _config.dnsAddress).trim();
     final effectiveLog = logLevel ?? _config.logLevel;
@@ -2048,9 +2254,10 @@ class GlitchVpnCore {
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
     _applyIpResolveOpts(opts, resolveExternalIp: resolveExternalIp);
 
-    final res = await _awaitWithErrorStatus(
-      'EngineStart',
-      () => GlitchVpnCoreFfi.instance.engineStart(
+    await _startEngine(
+      'mihomo',
+      allowElevation: allowElevation,
+      start: () => (debugEngineStart ?? GlitchVpnCoreFfi.instance.engineStart)(
         'mihomo',
         config: config,
         tunFd: fd,
@@ -2060,19 +2267,33 @@ class GlitchVpnCore {
         dnsConfig: dns?.toJson(),
       ),
     );
-    if (res == 0) {
-      _activeTunnel = 'mihomo';
-    } else {
-      VpnStatusChannel.instance.emit(
-        VpnStatus.error,
-        reason: 'EngineStart=$res',
-      );
-      throw PlatformException(
-        code: 'MIHOMO_START_FAILED',
-        message: 'EngineStart(mihomo)=$res',
-      );
-    }
   }
+
+  /// Stand-ins for the core's calls around a start, so a connect runs without
+  /// the native library.
+  @visibleForTesting
+  static Future<int> Function(
+    String engine, {
+    required String config,
+    required int tunFd,
+    required String dns,
+    required int logLevel,
+    Map<String, String> opts,
+    Map<String, dynamic>? dnsConfig,
+  })?
+  debugEngineStart;
+
+  @visibleForTesting
+  static void Function({required int mtu, required int udpTimeoutSeconds})?
+  debugSetTun2SocksConfig;
+
+  @visibleForTesting
+  static Future<String?> Function(List<String> engineIds)?
+  debugAskRunningEngine;
+
+  @visibleForTesting
+  static FutureOr<void> Function(CoreSetting setting, int value)?
+  debugApplySetting;
 
   /// Stand-ins for the running engine and its stop, so a second stop is
   /// visible without the native library.
@@ -2117,6 +2338,10 @@ class GlitchVpnCore {
 
   static Future<void> _finalizeStuckStop() async {
     await _stopTunnelSilently();
+    // The stop's own report can have let a connect start meanwhile.
+    if (VpnStatusChannel.instance.value.status != VpnStatus.disconnecting) {
+      return;
+    }
     _activeTunnel = null;
     _resetSessionChannels();
     _clearStopPending();
@@ -2189,8 +2414,30 @@ class GlitchVpnCore {
     }
   }
 
+  static const _sessionEvents = {
+    GlitchVpnCoreFfiEventCode.engineConnecting,
+    GlitchVpnCoreFfiEventCode.engineConnected,
+    GlitchVpnCoreFfiEventCode.engineError,
+    GlitchVpnCoreFfiEventCode.engineDisconnecting,
+    GlitchVpnCoreFfiEventCode.engineDisconnected,
+    GlitchVpnCoreFfiEventCode.engineAlreadyRunning,
+    GlitchVpnCoreFfiEventCode.engineConflictOtherCore,
+    GlitchVpnCoreFfiEventCode.statsEvent,
+    GlitchVpnCoreFfiEventCode.serverEvent,
+    GlitchVpnCoreFfiEventCode.ipEvent,
+  };
+
   static Future<void> _onCoreEvent(int code, Object? msg) async {
     final ev = GlitchVpnCoreFfiEventCode.fromCode(code);
+    // Events of the ended process can still be on their way. One that says
+    // connected may also be a live session's, so the service is asked.
+    if (_serviceStopped && _sessionEvents.contains(ev)) {
+      if (ev == GlitchVpnCoreFfiEventCode.engineConnected ||
+          ev == GlitchVpnCoreFfiEventCode.engineAlreadyRunning) {
+        await _reconcileSession();
+      }
+      return;
+    }
     final curr = VpnStatusChannel.instance.value.status;
     final reason = (msg?.toString().trim().isEmpty ?? true)
         ? null
@@ -2246,10 +2493,18 @@ class GlitchVpnCore {
       case GlitchVpnCoreFfiEventCode.engineStopRejectedNotRunning:
         break;
 
-      // The core's client reconnected to a restarted service, which has lost
-      // the hotspot's state.
       case GlitchVpnCoreFfiEventCode.serviceReattached:
-        VpnHotspotChannel.instance.coreReattached();
+        await _onServiceReattached();
+        break;
+
+      case GlitchVpnCoreFfiEventCode.serviceGone:
+        _goneServices++;
+        if (curr == VpnStatus.disconnecting && _sessionInService) {
+          // Outside the lock, as a connect may hold it waiting for this end.
+          await _finalizeStuckStop();
+        } else {
+          await _reconcileSession(processGone: true);
+        }
         break;
 
       case GlitchVpnCoreFfiEventCode.engineError:
@@ -2318,23 +2573,29 @@ class GlitchVpnCore {
     }
   }
 
-  /// -1 OFF (default) · 0 error and fatal · 1 all but debug · 2 all.
-  static Future<void> setLogsVerbosity(int level) async {
-    try {
-      GlitchVpnCoreFfi.instance.setStatusVerbosity(level);
-    } catch (_) {}
+  static final _coreSettings = <CoreSetting, int>{};
+
+  static FutureOr<void> _applySetting(CoreSetting setting, int value) {
+    _coreSettings[setting] = value;
+    final FutureOr<void> Function(CoreSetting, int) apply =
+        debugApplySetting ?? GlitchVpnCoreFfi.applySetting;
+    return apply(setting, value);
   }
+
+  /// -1 OFF (default) · 0 error and fatal · 1 all but debug · 2 all.
+  static Future<void> setLogsVerbosity(int level) async =>
+      _applySetting(CoreSetting.logsVerbosity, level);
 
   /// Emit per-connection events on [onConnEvent]. Default off.
   static Future<void> setConnectionInspector(bool enabled) async {
     await initialize();
-    GlitchVpnCoreFfi.instance.setConnInspector(enabled);
+    await _applySetting(CoreSetting.connectionInspector, enabled ? 1 : 0);
   }
 
   /// Soft Go heap cap (not an OOM kill). Persists across connects.
   static Future<void> setMemoryLimit(MemoryLimit limit) async {
     await initialize();
-    GlitchVpnCoreFfi.instance.setMemoryLimit(limit.bytes);
+    await _applySetting(CoreSetting.memoryLimit, limit.bytes);
   }
 
   static Future<String> getCapabilitiesJson() async {
