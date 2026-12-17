@@ -84,6 +84,12 @@ app set as always-on VPN. A later cancel stays `DENIED`. A start
 the core accepts can still fail afterwards — a bad link, missing geo files,
 a failed handshake — and that failure arrives on `onStatusChanged` only.
 
+`initialize()` does no network I/O and no work you have to sequence around. It
+also restores state: called over a session that is still up — after a hot
+restart, an app relaunch, or against the Windows service — it replays the
+connected status, the server, the exit IP and the stats stream, so a fresh UI
+comes back in sync without reconnecting.
+
 ### Replacing a session
 
 ```dart
@@ -107,17 +113,10 @@ The order, all of it under the lock that serialises connects and disconnects:
    The old engine stops and its stop is awaited, for 15 seconds at most. It
    closes its own copy of the TUN descriptor. The service's descriptor stays
    open with nobody reading it, so what enters the tunnel waits or is dropped.
-3. On Android the new engine takes over the held interface when the new session
-   needs the same one: the same addresses, routes, DNS address, MTU and split
-   tunnel. It answers what the apps have sent since the old engine stopped.
-   A TCP connection the old engine carried is reset, by its stop or at the
-   app's next packet, and the app opens it again. A session that needs another
-   interface (`disableIPv6`, the split tunnel's apps, `dnsAddress`, the config's
-   `tunMtu` differ, or an app in the split tunnel was installed since) has it
-   established over the held one, and only then the old descriptor closes. So
-   does one whose old engine has not ended in step 2, as that engine still reads
-   the held interface. For a proxy there is no new interface, and the old
-   descriptor stays open.
+3. On Android the new engine takes over the held interface, or a new one is
+   established over it ([below](#which-changes-keep-the-android-interface)).
+   The old descriptor closes only once the new interface stands. For a proxy
+   there is no new interface, and the old descriptor stays open.
 4. The new engine starts. The core's events from step 1 to here are the old
    session's and are dropped. When the old engine has not ended in step 2, they
    are dropped until the new engine's first event, and an error after that ends
@@ -140,11 +139,29 @@ ends both sessions. Until step 4 the new engine is not started and `connect()`
 throws `REPLACE_CANCELLED` with the status `disconnected`; later, the new
 session is stopped like any other.
 
-`initialize()` does no network I/O and no work you have to sequence around. It
-also restores state: called over a session that is still up — after a hot
-restart, an app relaunch, or against the Windows service — it replays the
-connected status, the server, the exit IP and the stats stream, so a fresh UI
-comes back in sync without reconnecting.
+#### Which changes keep the Android interface
+
+The interface stays when the new session needs the same one. Another server,
+another engine, other routing rules and other resolvers (`dns`) all keep it. The
+new engine answers what the apps have sent since the old one stopped. A TCP
+connection the old engine carried is reset, by its stop or at the app's next
+packet, and the app opens it again through the tunnel.
+
+Another interface is needed when one of these differs:
+
+* the split tunnel: its kind, its apps, or one of those apps installed or
+  installed again since the interface was established
+* `disableIPv6`, which takes the IPv6 address and route off the interface
+* `dnsAddress`, which Android itself asks, over TLS too
+* `tunMtu` of `GlitchVpnCoreConfig`
+
+It is also needed when the old engine has not ended in step 2, or ended with its
+side of the interface still open, as that engine can still read it.
+
+Android then takes the old interface down before the routes of the new one are
+in place, inside its own `establish()`. For that moment, tens of milliseconds,
+new connections can go outside the tunnel, and no app can prevent it. Only
+Android's *Block connections without VPN* covers it.
 
 ## Routing
 
