@@ -1,11 +1,11 @@
 package com.glitch_vpn.core
 
 /**
- * One disconnect handler call per tunnel session.
+ * One disconnect handler call per session.
  *
  * A revoke is claimed for the session that was current when Android called
  * onRevoke, taken on that binder thread before the main-thread post. The
- * watch notifies only while that session is still current, so a tunnel that
+ * watch notifies only while that session is still current, so a session that
  * starts in between is left alone. A later revoke or notification Disconnect
  * of a session already asked to stop does not call the handler; the first
  * source stands.

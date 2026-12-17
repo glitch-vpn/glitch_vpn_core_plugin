@@ -1,10 +1,10 @@
 package com.glitch_vpn.core
 
 /**
- * The default network a tunnel follows, and when a change of it resets the
+ * The default network a session follows, and when a change of it resets the
  * engine's connections.
  *
- * The first network is the one the tunnel opened on: it becomes current and
+ * The first network is the one the session opened on: it becomes current and
  * does not reset. A different network resets once, [debounceMs] after the
  * latest such change, so several changes inside that window are one reset.
  * Losing the network resets nothing; the reset waits until a network is back.
@@ -54,7 +54,7 @@ internal class DefaultNetworkFollow<T : Any>(
     }
 
     /**
-     * A new engine took over the tunnel and dials on the current network,
+     * A new engine took over the session and dials on the current network,
      * so a reset armed for the one before it is dropped.
      */
     fun engineReplaced() = cancelReset(reportChange = true)

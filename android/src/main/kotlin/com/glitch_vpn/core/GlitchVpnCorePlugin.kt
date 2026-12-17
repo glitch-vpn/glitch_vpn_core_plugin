@@ -24,6 +24,7 @@ import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.BinaryMessenger
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
@@ -36,6 +37,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
     companion object {
         const val CHANNEL_NAME = "glitch_vpn_core"
+        private const val NETWORK_BLOCKED_CHANNEL = "$CHANNEL_NAME/network_blocked"
         private const val NOTIF_PERMISSION = "android.permission.POST_NOTIFICATIONS"
         private const val NOTIF_REQ_CODE = 8123
         private const val NOTIF_ONLY_REQ_CODE = 8124
@@ -141,6 +143,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         return out
     }
     private var instanceChannel: MethodChannel? = null
+    private var networkBlockedChannel: EventChannel? = null
+    private var networkBlockedStream: NetworkBlockedStream? = null
     private var messenger: BinaryMessenger? = null
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
@@ -150,6 +154,11 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         messenger = binding.binaryMessenger
         instanceChannel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
         instanceChannel?.setMethodCallHandler(this)
+        val blocked = NetworkBlockedStream(binding.applicationContext)
+        networkBlockedStream = blocked
+        networkBlockedChannel = EventChannel(binding.binaryMessenger, NETWORK_BLOCKED_CHANNEL).also {
+            it.setStreamHandler(blocked)
+        }
         attachedCount += 1
     }
 
@@ -161,6 +170,10 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
         instanceChannel?.setMethodCallHandler(null)
         instanceChannel = null
+        networkBlockedStream?.onCancel(null)
+        networkBlockedChannel?.setStreamHandler(null)
+        networkBlockedStream = null
+        networkBlockedChannel = null
         messenger = null
         if (attachedCount == 0) {
             appContext = null
@@ -254,6 +267,28 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 startVpnService(tunnel, result)
             }
 
+            "startProxySession" -> {
+                val texts = NotificationTexts.fromMap(call.argument<Map<String, Any?>>("notification"))
+                val ctx = appContext
+                when {
+                    texts == null -> result.error("NO_NOTIFICATION_TEXTS", "startProxySession needs the notification texts", null)
+                    ctx == null -> result.error("NO_CONTEXT", "Application context missing", null)
+                    else -> {
+                        val intent = Intent(ctx, GlitchVpnService::class.java).apply {
+                            action = GlitchVpnService.ACTION_START_PROXY
+                            putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, texts.toBundle())
+                        }
+                        launchSession(ctx, intent, SessionKind.Proxy, result)
+                    }
+                }
+            }
+
+            "sessionKind" -> result.success(when (GlitchVpnService.sessionKind) {
+                SessionKind.Tunnel -> "tunnel"
+                SessionKind.Proxy -> "proxy"
+                null -> null
+            })
+
             "registerSystemStartHandler" -> {
                 val ctx = appContext ?: run { result.success(false); return }
                 PluginPrefs.setSystemStartHandle(ctx, call.argument<Number>("handle")?.toLong())
@@ -318,7 +353,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 result.success(state?.let { hashMapOf("alwaysOn" to it.first, "lockdown" to it.second) })
             }
 
-            // A service that is not in the foreground holds no tunnel and no
+            // A service that is not in the foreground holds no session and no
             // notification: starting it only to finalise would be all it did.
             "stopTunnel" -> {
                 if (GlitchVpnService.inForeground) requestFinalizeFromService()
@@ -337,7 +372,9 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             "showNotificationPhase" -> {
                 when (call.argument<String>("phase")) {
                     "connected" -> pushNotificationUpdate(texts = null, countryLine = null, connected = true)
-                    "disconnecting" -> if (tunnelUp()) sendServiceAction(GlitchVpnService.ACTION_DISCONNECTING)
+                    "disconnecting" -> if (GlitchVpnService.sessionKind != null) {
+                        sendServiceAction(GlitchVpnService.ACTION_DISCONNECTING)
+                    }
                 }
                 result.success(true)
             }
@@ -585,18 +622,26 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             if (tunnel.splitApps != null) putExtra(GlitchVpnService.EXTRA_SPLIT_APPS, tunnel.splitApps)
             putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, tunnel.texts.toBundle())
         }
+        launchSession(ctx, svc, SessionKind.Tunnel, result)
+    }
 
+    private fun launchSession(ctx: Context, svc: Intent, kind: SessionKind, result: Result?) {
         val receiver = object : android.os.ResultReceiver(Handler(Looper.getMainLooper())) {
             override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
                 when (resultCode) {
-                    GlitchVpnService.RESULT_TUN_READY -> {
-                        val fd = resultData?.getInt(GlitchVpnService.EXTRA_FD, -1) ?: -1
-                        if (fd <= 0) result?.error("NO_FD", "Service returned invalid FD", null)
+                    GlitchVpnService.RESULT_SESSION_READY -> {
+                        val fd = if (kind == SessionKind.Tunnel) {
+                            resultData?.getInt(GlitchVpnService.EXTRA_FD, -1)
+                        } else {
+                            null
+                        }
+                        if (!kind.startIsReady(fd)) result?.error("NO_FD", "Service returned invalid FD", null)
                         else result?.success(fd)
                     }
-                    GlitchVpnService.RESULT_TUN_ERROR -> {
+                    GlitchVpnService.RESULT_SESSION_ERROR -> {
                         val msg = resultData?.getString(GlitchVpnService.EXTRA_ERROR) ?: "Unknown error"
-                        result?.error("TUN_ERROR", msg, null)
+                        val code = resultData?.getString(GlitchVpnService.EXTRA_ERROR_CODE) ?: "TUN_ERROR"
+                        result?.error(code, msg, null)
                     }
                 }
             }
@@ -605,10 +650,15 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
         // A service in the foreground keeps its process there too: a plain
         // start reaches it even from a headless isolate.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !GlitchVpnService.inForeground) {
-            ContextCompat.startForegroundService(ctx, svc)
-        } else {
-            ctx.startService(svc)
+        try {
+            if (requiresForegroundStart(Build.VERSION.SDK_INT, GlitchVpnService.inForeground)) {
+                ContextCompat.startForegroundService(ctx, svc)
+            } else {
+                ctx.startService(svc)
+            }
+        } catch (e: RuntimeException) {
+            if (!e.foregroundStartNotAllowed()) throw e
+            result?.error(FOREGROUND_SERVICE_START_NOT_ALLOWED, "Android refused the foreground service start", null)
         }
     }
 
@@ -619,17 +669,13 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
     private fun requestFinalizeFromService() = sendServiceAction(GlitchVpnService.ACTION_FINALIZE)
 
-    // Without a tunnel there is no notification, and an intent would only
-    // start a service that has nothing to show (or throw from the background).
-    private fun tunnelUp() = GlitchVpnService.tunFd >= 0
-
     private fun pushNotificationUpdate(
         texts: NotificationTexts?,
         countryLine: String?,
         connected: Boolean,
     ) {
         val ctx = appContext ?: return
-        if (!tunnelUp()) return
+        if (GlitchVpnService.sessionKind == null) return
         val i = Intent(ctx, GlitchVpnService::class.java).apply {
             action = GlitchVpnService.ACTION_UPDATE
             if (texts != null) putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, texts.toBundle())

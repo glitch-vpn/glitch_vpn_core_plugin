@@ -1,13 +1,13 @@
 package com.glitch_vpn.core
 
 /**
- * Tells which tunnel session a delayed callback was posted for. A callback
+ * Tells which session a delayed callback was posted for. A callback
  * captures [current] when it is posted and acts only while [isCurrent] holds,
  * so a session's timers die with it.
  *
  * [current] is safe to read on the binder thread that delivers onRevoke.
  * That call captures the session before posting: the post runs later, and
- * a new tunnel may have started.
+ * a new session may have started.
  */
 internal class SessionGeneration {
     // onRevoke reads this on a binder thread, while begin and end run on main.

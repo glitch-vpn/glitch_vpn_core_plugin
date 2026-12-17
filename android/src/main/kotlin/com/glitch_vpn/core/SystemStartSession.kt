@@ -1,7 +1,7 @@
 package com.glitch_vpn.core
 
 /**
- * One system start before the tunnel is up, and a later start that arrives
+ * One system start before a session is held, and a later start that arrives
  * during it.
  *
  * Always-on and a sticky restart outrank boot and a package replace. A
@@ -17,8 +17,8 @@ internal class SystemStartSession {
     private var readGeneration = 0
     private var connecting = false
 
-    fun onStart(incoming: String, tunnelUp: Boolean): SystemStartArrival = synchronized(lock) {
-        if (tunnelUp) return@synchronized SystemStartArrival.KeepTunnel
+    fun onStart(incoming: String, sessionHeld: Boolean): SystemStartArrival = synchronized(lock) {
+        if (sessionHeld) return@synchronized SystemStartArrival.KeepSession
         val current = active
         if (current == null) {
             active = incoming
@@ -43,8 +43,12 @@ internal class SystemStartSession {
 
     fun connectEnded() = synchronized(lock) { connecting = false }
 
-    fun onDecline(tunnelUp: Boolean): SystemStartDecline = synchronized(lock) {
-        if (tunnelUp) return@synchronized SystemStartDecline.KeepConnect
+    fun allowsConnect(kind: SessionKind): Boolean = synchronized(lock) {
+        kind == SessionKind.Tunnel || active != SystemStarts.REASON_ALWAYS_ON
+    }
+
+    fun onDecline(sessionHeld: Boolean): SystemStartDecline = synchronized(lock) {
+        if (sessionHeld) return@synchronized SystemStartDecline.KeepConnect
         val raisedSinceRead = readGeneration != 0 && generation != readGeneration
         if (raisedSinceRead && !connecting) {
             // Consumed, so a second decline without a newer raise stops.
@@ -71,6 +75,6 @@ internal class SystemStartSession {
     }
 }
 
-internal enum class SystemStartArrival { Begin, Raised, Absorbed, KeepTunnel }
+internal enum class SystemStartArrival { Begin, Raised, Absorbed, KeepSession }
 
 internal enum class SystemStartDecline { Stop, RunAgain, KeepConnect }

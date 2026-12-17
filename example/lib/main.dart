@@ -81,7 +81,7 @@ PersistentKeepalive = 25
 // The app owns the notification's words; the plugin has none of its own.
 const _notificationTexts = VpnNotificationTexts(
   title: 'Core Test',
-  channel: 'Tunnel status',
+  channel: 'Connection status',
   connecting: 'Connecting…',
   connected: 'Connected',
   disconnecting: 'Disconnecting…',
@@ -98,7 +98,7 @@ const _notificationTexts = VpnNotificationTexts(
 // A second language, to replace the words mid-session.
 const _notificationTextsDe = VpnNotificationTexts(
   title: 'Core Test',
-  channel: 'Tunnelstatus',
+  channel: 'Verbindungsstatus',
   connecting: 'Verbinden…',
   connected: 'Verbunden',
   disconnecting: 'Trennen…',
@@ -124,22 +124,23 @@ final exampleLastDisconnectSource = ValueNotifier<String>('none');
 
 const _disconnectRunsKey = 'disconnect_handler_runs';
 const _disconnectSourceKey = 'disconnect_handler_source';
+const _lastProxyPortKey = 'last_proxy_port';
 
-// Runs when Android starts the tunnel with no app session (always-on, boot,
-// a replaced package, or a restart after the process died). An app connects
-// to the user's last selection here; the example keeps none, so it reconnects
-// to its sample in direct-all, which keeps the device online behind a
-// placeholder server.
+// Reconnects the sample in direct-all, using the last session's kind and port.
 @pragma('vm:entry-point')
 Future<void> exampleSystemStart(VpnSystemStart start) async {
   exampleLastSystemStart.value = start;
   debugPrint('system start: ${start.name}');
+  final prefs = await SharedPreferences.getInstance();
+  final proxyPort = prefs.getInt(_lastProxyPortKey);
+  if (start == VpnSystemStart.alwaysOn && proxyPort != null) return;
   _configureCore();
   await GlitchVpnCore.instance.connect(
     engine: VpnEngine.xray,
     config: _sampleVlessReality,
     notification: _notificationTexts,
     routing: const VpnRouting(mode: 'direct-all'),
+    proxyPort: proxyPort,
   );
 }
 
@@ -247,6 +248,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
   final List<VpnConnEvent> _conns = [];
   StreamSubscription? _connSub;
   StreamSubscription? _serverSub;
+  StreamSubscription<VpnStatusUpdate>? _statusSub;
   bool _notificationGerman = false;
 
   Future<void> _probePackages() async {
@@ -273,6 +275,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
   }
 
   VpnAlwaysOn? _alwaysOn;
+  VpnSessionKind? _sessionKind;
   bool _startWithSystem = false;
   bool? _vpnPermissionGranted;
   String? _consentRequest;
@@ -348,8 +351,17 @@ class _CoreTestPageState extends State<CoreTestPage> {
       if (picked == null) return;
       _updateNotification(countryLine: picked.displayName);
     });
+    _statusSub = GlitchVpnCore.instance.onStatusChanged.listen((_) {
+      unawaited(_refreshSessionKind());
+    });
 
+    await _refreshSessionKind();
     await _refreshCapabilities();
+  }
+
+  Future<void> _refreshSessionKind() async {
+    final kind = await GlitchVpnCore.sessionKind();
+    if (mounted && kind != _sessionKind) setState(() => _sessionKind = kind);
   }
 
   Future<void> _updateNotification({
@@ -550,6 +562,9 @@ class _CoreTestPageState extends State<CoreTestPage> {
         hosts: _hosts(_dnsHostsCtrl.text),
         directServers: _csv(_dnsDirectServersCtrl.text),
       );
+      final proxyPort = _proxyMode
+          ? (int.tryParse(_proxyPortCtrl.text.trim()) ?? 10808)
+          : null;
       await GlitchVpnCore.instance.connect(
         engine: _engine,
         config: _configCtrl.text.trim(),
@@ -567,9 +582,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
         fingerprint: _fingerprint,
         muxConcurrency: int.tryParse(_muxCtrl.text.trim()),
         xudpConcurrency: int.tryParse(_xudpCtrl.text.trim()),
-        proxyPort: _proxyMode
-            ? (int.tryParse(_proxyPortCtrl.text.trim()) ?? 10808)
-            : null,
+        proxyPort: proxyPort,
         proxyAuth: _proxyAuth,
         allowElevation: _allowElevation,
         // Empty → plugin generates random creds (read via proxyCredentials).
@@ -581,6 +594,15 @@ class _CoreTestPageState extends State<CoreTestPage> {
             : _proxyPassCtrl.text.trim(),
         resolveExternalIp: _resolveExternalIp,
       );
+      if (Platform.isAndroid) {
+        final prefs = await SharedPreferences.getInstance();
+        if (proxyPort == null) {
+          await prefs.remove(_lastProxyPortKey);
+        } else {
+          await prefs.setInt(_lastProxyPortKey, proxyPort);
+        }
+        await _refreshSessionKind();
+      }
       await _refreshCapabilities();
     } on PlatformException catch (e) {
       if (mounted) {
@@ -791,6 +813,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
     _logSub?.cancel();
     _connSub?.cancel();
     _serverSub?.cancel();
+    _statusSub?.cancel();
     _configCtrl.dispose();
     _directRulesCtrl.dispose();
     _proxyRulesCtrl.dispose();
@@ -935,6 +958,15 @@ class _CoreTestPageState extends State<CoreTestPage> {
               upd.reason!,
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
+          if (Platform.isAndroid) ...[
+            Text('Android session: ${_sessionKind?.name ?? 'none'}'),
+            StreamBuilder<bool>(
+              stream: GlitchVpnCore.onNetworkBlocked,
+              builder: (context, snapshot) => Text(
+                'App network blocked: ${snapshot.hasError ? 'unavailable' : snapshot.data ?? 'waiting'}',
+              ),
+            ),
+          ],
           if (Platform.isAndroid)
             Text(
               _alwaysOn == null

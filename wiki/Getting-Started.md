@@ -72,7 +72,8 @@ which server won.
 progress and its status alone. Every other refusal also sets `onStatusChanged`
 to error: for the plugin's own checks (`ENGINE_NOT_IN_BUILD`,
 `UNSUPPORTED_STRATEGY`, `ELEVATION_REQUIRED`, `SERVICE_NOT_RUNNING`, ...) the
-status reason is the exception's message; for Android's codes (`DENIED`, `CONSENT_CLOSED_AT_ONCE`,
+status reason is the exception's message. For Android's codes
+(`DENIED`, `CONSENT_CLOSED_AT_ONCE`, `FOREGROUND_SERVICE_START_NOT_ALLOWED`,
 ...) and the engines'
 `*_START_FAILED` the exception keeps its source's message, and the status
 names the platform's code or the core's result. `CONSENT_CLOSED_AT_ONCE` is
@@ -82,7 +83,7 @@ the core accepts can still fail afterwards — a bad link, missing geo files,
 a failed handshake — and that failure arrives on `onStatusChanged` only.
 
 `initialize()` does no network I/O and no work you have to sequence around. It
-also restores state: called over a tunnel that is still up — after a hot
+also restores state: called over a session that is still up — after a hot
 restart, an app relaunch, or against the Windows service — it replays the
 connected status, the server, the exit IP and the stats stream, so a fresh UI
 comes back in sync without reconnecting.
@@ -155,21 +156,29 @@ Geo matchers need geoip.dat/geosite.dat — you supply them, see below.
 
 ## Platform setup
 
-**Android.** The plugin runs the tunnel in a foreground service with a live
-notification and can disconnect from it headlessly. Ask for the notification
-permission (`requestNotificationPermission`). The notification's words are the
-app's, the traffic counter's units among them:
-`connect(notification: VpnNotificationTexts(...))` carries them, and
+**Android.** Both session kinds run in a foreground service with a live
+notification and support headless Disconnect after the app is swiped away.
+Ask for notification permission with `requestNotificationPermission`. Pass
+the app's title, other texts and traffic units to
+`connect(notification: VpnNotificationTexts(...))`.
 `updateNotification` changes them or the line under the title mid-session. The
-counter shows the app's own network traffic since the tunnel came up: the
-engine's, proxied and direct alike, with the protocols' overhead, and anything
-else the app fetches meanwhile, such as a subscription refresh.
+counter shows this app's network traffic since the session started, including
+proxied and direct engine traffic, protocol overhead and app fetches.
 `onStatsChanged` counts the proxied traffic only.
-The whole app package is excluded from the VPN, so in-app HTTP does not
-traverse the tunnel — this is why the exit IP is resolved core-side.
+Both engines follow network changes. A tunnel follows the network beneath the
+VPN and a proxy follows the app's default network. The app package is excluded
+from its own tunnel, so the engine resolves the exit IP.
+
+`GlitchVpnCore.sessionKind()` reads the Android service's held session
+(`VpnSessionKind.tunnel`, `VpnSessionKind.proxy`, or null), including after a
+reattach. `GlitchVpnCore.onNetworkBlocked` observes whether Android blocks the
+app's access to its default network, for example under another VPN's lockdown.
+It registers a callback only while listened to on Android 10 and later. Earlier
+versions and other platforms report false once per observation.
 
 `registerDisconnectPressedHandler` runs for the notification's Disconnect
-and when Android revokes the VPN. The handler takes a `VpnDisconnectSource`:
+and when Android revokes a tunnel. A proxy stays up if another VPN starts.
+The handler takes a `VpnDisconnectSource`:
 `notification` is the notification's Disconnect, `takenOver` is a VPN
 network that is the default after the revoke (another VPN app established
 its own), and `revoked` is the wait ending with no VPN network as the
@@ -180,28 +189,29 @@ does not name is `notification`. The stored handler is a top-level or
 static function marked
 `@pragma('vm:entry-point')`: the plugin keeps its callback handle and calls
 it when no isolate is up, including a system start's isolate, and passes
-the same source, so the app can record why the tunnel stopped. Without the
+the same source, so the app can record why the session stopped. Without the
 pragma a release build finds nothing and disconnects on its own.
 Registering a closure clears a handle stored earlier, and the closure runs
 only in the isolate that registered it. The handler should disconnect. If it
 returns with the session still up, throws, or runs longer than 8 seconds,
 the plugin disconnects itself. Null clears the handle.
 
-Android also starts the tunnel by itself. Always-on starts it when the user
-switches it on, and Android restarts the service after the process dies.
-Boot, after the first unlock, and a replaced package start it when the app
-has turned start-with-system on. No app session asked for that tunnel, so
-the plugin hands it to the handler the app registered, which reconnects or
-declines:
+Android can also start the service itself. Always-on requests a VPN tunnel,
+and Android restarts a sticky service after the process dies. Boot after the
+first unlock and package replacement can start it if the app enables
+start-with-system. The plugin passes the reason to the app's registered
+handler so it can reconnect or decline.
 
 ```dart
 @pragma('vm:entry-point')
 Future<void> onSystemStart(VpnSystemStart start) async {
-  // A background isolate, no UI: read the last selection, then connect.
+  // Read the last selection. proxyPort is null for a tunnel.
+  if (start == VpnSystemStart.alwaysOn && proxyPort != null) return;
   await GlitchVpnCore.instance.connect(
     engine: engine,
     config: link,
     notification: texts,
+    proxyPort: proxyPort,
   );
 }
 
@@ -211,9 +221,10 @@ await GlitchVpnCore.registerSystemStartHandler(onSystemStart);   // once, at sta
 `start` is `alwaysOn`, `restart`, `boot` or `update`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and
 otherwise in a fresh one with none of the UI's state, so it calls
-`configure()` itself. With no handler registered, or one that returns
-without connecting, the service stops instead of holding a tunnel with no
-engine behind it.
+`configure()` itself. A handler can start a proxy on boot, update or restart.
+If an always-on request arrives with proxy selected, the handler can return
+without connecting to decline. Attempting a proxy for that request throws
+`ALWAYS_ON_REQUIRES_VPN`. With no handler or session, the service stops.
 
 Boot and package-replace stay off until the app enables them.
 `setStartWithSystem` turns both receivers on or off, and throws when it
@@ -270,9 +281,12 @@ symlink is refused.
 
 **Linux.** TUN via the native adapter; same API, no service.
 
-**Any platform, no privileges:** `connect(proxyPort: 10808)` opens a loopback
-SOCKS proxy instead of a TUN — useful for testing a config, and the only mode
-that needs no elevation anywhere. Credentials come back in `proxyCredentials`.
+**Proxy mode.** `connect(proxyPort: 10808)` opens SOCKS5 and HTTP on the same
+loopback port. On Android the service starts before the engine, with no VPN
+consent. If Android disallows the foreground service start, `connect` throws
+`FOREGROUND_SERVICE_START_NOT_ALLOWED`. Both desktop engines run the proxy
+in-process without elevation. Authentication is on by default and generated
+credentials are available from `proxyCredentials` in the connecting isolate.
 
 ## Geo databases
 
