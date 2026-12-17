@@ -7,7 +7,7 @@ dependencies:
   glitch_vpn_core:
     git:
       url: https://github.com/glitch-vpn/glitch_vpn_core_plugin.git
-      ref: v0.2.52
+      ref: v0.2.53
 ```
 
 Pin a release tag; a branch name moves under you. Each tag carries the core
@@ -259,7 +259,7 @@ reason `service stopped`. Proxy mode and other platforms ignore the argument.
 
 The service admits only LocalSystem, the Administrators and the user at the
 console, on pipes it publishes under fresh names in
-`HKLM\SOFTWARE\glitch_vpn_core` (an uninstaller may remove the key); a plugin
+`HKLM\SOFTWARE\glitch_vpn_core` (it deletes the key when it stops); a plugin
 and a service from either side of v0.2.20 do not talk to each other, so the
 installer ships the service of the same release. The service runs the engines
 out of `%ProgramData%\GlitchVpnCore`, a folder it creates for LocalSystem and

@@ -6,7 +6,7 @@ homepage: https://github.com/glitch-vpn/glitch_vpn_core_plugin
 # Pinned core release for android/build.gradle and windows/CMakeLists.txt.
 # libglitchcore_sha256 is optional (release zip); when set, downloads are verified.
 libglitchcore_version: v0.2.49
-libglitchcore_sha256: 7b5f0077207eaa994f86134efe98222737e2e1a13a26f56b19e7f718dd87bc5b
+libglitchcore_sha256: 70e0858da5ea644fe513432e4f7542dccb6d749f650e83b40ed2f03c069f6d4f
 
 environment:
   sdk: ^3.8.1
