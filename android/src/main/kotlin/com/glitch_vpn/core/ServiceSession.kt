@@ -47,6 +47,13 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
     fun descriptorFor(wanted: TunnelInterface, engineEnded: Boolean): Descriptor? =
         descriptor.takeIf { replacing && engineEnded && builtFrom == wanted }
 
+    /**
+     * The held interface was built from [wanted]. A change under that tunnel
+     * does not stop the engine, so this does not ask for a replace or an end.
+     */
+    fun standsFor(wanted: TunnelInterface): Boolean =
+        descriptor != null && builtFrom == wanted
+
     /** Android has taken the VPN from this app: the held interface carries nothing more. */
     fun interfaceRevoked() {
         builtFrom = null

@@ -152,6 +152,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             appContext = binding.applicationContext
         }
         messenger = binding.binaryMessenger
+        GlitchVpnService.dismissIdleNotification(binding.applicationContext)
         instanceChannel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
         instanceChannel?.setMethodCallHandler(this)
         val blocked = NetworkBlockedStream(binding.applicationContext)
@@ -258,7 +259,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 val tunnel = TunnelRequest(
                     addresses = call.argument<List<String>>("addresses")?.toTypedArray(),
                     routes = call.argument<List<String>>("routes")?.toTypedArray(),
-                    dns = call.argument<String>("dns"),
+                    dns = call.argument<List<String>>("dns")?.toTypedArray(),
                     mtu = call.argument<Int>("mtu"),
                     splitType = call.argument<String>("splitType"),
                     splitApps = call.argument<List<String>>("splitApps")?.toTypedArray(),
@@ -382,6 +383,23 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 val state = GlitchVpnService.alwaysOnState()
                 result.success(state?.let { hashMapOf("alwaysOn" to it.first, "lockdown" to it.second) })
             }
+
+            "dismissIdleNotification" -> {
+                val ctx = appContext
+                if (ctx != null) GlitchVpnService.dismissIdleNotification(ctx)
+                result.success(null)
+            }
+
+            "tunnelStillStands" -> result.success(
+                GlitchVpnService.tunnelStillStands(
+                    addresses = call.argument<List<String>>("addresses"),
+                    routes = call.argument<List<String>>("routes"),
+                    dns = call.argument<List<String>>("dns")?.toTypedArray(),
+                    mtu = call.argument<Int>("mtu") ?: 1500,
+                    splitType = call.argument<String>("splitType"),
+                    splitApps = call.argument<List<String>>("splitApps").orEmpty(),
+                ),
+            )
 
             // A service that is not in the foreground holds no session and no
             // notification: starting it only to finalise would be all it did.
@@ -650,7 +668,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             action = GlitchVpnService.ACTION_START
             if (tunnel.addresses != null) putExtra(GlitchVpnService.EXTRA_ADDRESSES, tunnel.addresses)
             if (tunnel.routes != null) putExtra(GlitchVpnService.EXTRA_ROUTES, tunnel.routes)
-            if (!tunnel.dns.isNullOrBlank()) putExtra(GlitchVpnService.EXTRA_DNS, tunnel.dns)
+            if (!tunnel.dns.isNullOrEmpty()) putExtra(GlitchVpnService.EXTRA_DNS, tunnel.dns)
             if (tunnel.mtu != null) putExtra(GlitchVpnService.EXTRA_MTU, tunnel.mtu)
             if (!tunnel.splitType.isNullOrBlank()) putExtra(GlitchVpnService.EXTRA_SPLIT_TYPE, tunnel.splitType)
             if (tunnel.splitApps != null) putExtra(GlitchVpnService.EXTRA_SPLIT_APPS, tunnel.splitApps)
@@ -750,7 +768,7 @@ private class ConnectConsent(
 private class TunnelRequest(
     val addresses: Array<String>?,
     val routes: Array<String>?,
-    val dns: String?,
+    val dns: Array<String>?,
     val mtu: Int?,
     val splitType: String?,
     val splitApps: Array<String>?,

@@ -107,7 +107,11 @@ void main() {
   for (final engine in VpnEngine.values) {
     test('starts the service before the ${engine.name} proxy engine', () async {
       await connect(engine);
-      expect(calls, ['startProxySession', engine.name]);
+      expect(calls, [
+        'dismissIdleNotification',
+        'startProxySession',
+        engine.name,
+      ]);
       expect(await GlitchVpnCore.sessionKind(), VpnSessionKind.proxy);
       await GlitchVpnCore.debugOnCoreEvent(504, null);
       expect(calls.last, 'stopTunnel');
@@ -118,7 +122,7 @@ void main() {
   test('a refused foreground start leaves the engine stopped', () async {
     refusal = 'FOREGROUND_SERVICE_START_NOT_ALLOWED';
     await expectLater(connect(VpnEngine.xray), throwsCode(refusal!));
-    expect(calls, ['startProxySession']);
+    expect(calls, ['dismissIdleNotification', 'startProxySession']);
     expect(VpnStatusChannel.instance.value.status, VpnStatus.error);
     expect(core.proxyCredentials, isNull);
   });
@@ -145,7 +149,12 @@ void main() {
       connect(VpnEngine.mihomo),
       throwsCode('MIHOMO_START_FAILED'),
     );
-    expect(calls, ['startProxySession', 'mihomo', 'stopTunnel']);
+    expect(calls, [
+      'dismissIdleNotification',
+      'startProxySession',
+      'mihomo',
+      'stopTunnel',
+    ]);
     expect(await GlitchVpnCore.sessionKind(), isNull);
   });
 

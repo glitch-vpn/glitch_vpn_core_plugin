@@ -85,6 +85,21 @@ internal class ServiceSessionTest {
     }
 
     @Test
+    fun aChangeUnderTheStandingTunnelNeedsTheSameBuildIncludingAnAppsUid() {
+        val session = ServiceSession<Interface>()
+        val tunnel = Interface()
+        session.hold(SessionKind.Tunnel, tunnel, built)
+        assertTrue(session.standsFor(built.copy()))
+        assertFalse(
+            session.standsFor(
+                built.copy(apps = built.apps.copy(uids = mapOf("app.example.own" to 10_099))),
+            ),
+        )
+        session.release()
+        assertFalse(session.standsFor(built))
+    }
+
+    @Test
     fun anyDifferenceInWhatItIsBuiltFromNeedsAnotherInterface() {
         val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface(), built)
