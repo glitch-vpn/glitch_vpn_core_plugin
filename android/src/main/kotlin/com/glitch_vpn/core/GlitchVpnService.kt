@@ -156,6 +156,34 @@ class GlitchVpnService : VpnService() {
         @Volatile var inForeground: Boolean = false
             private set
 
+        /**
+         * Takes down a notification whose process died and left it in the shade.
+         * A live session, and a service that is in the foreground for one, keeps
+         * its own.
+         */
+        fun dismissIdleNotification(context: Context) {
+            if (!idleNotificationShouldGo(sessionKind != null, inForeground)) return
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                nm.cancel(NOTIF_ID)
+            } catch (_: Throwable) {}
+        }
+
+        /**
+         * The held interface is the one these inputs would build, including an
+         * app installed or installed again since. The core never sees that list.
+         */
+        fun tunnelStillStands(
+            addresses: List<String>?,
+            routes: List<String>?,
+            dns: Array<String>?,
+            mtu: Int,
+            splitType: String?,
+            splitApps: List<String>,
+        ): Boolean = instance?.matchesHeld(
+            addresses, routes, dns, mtu, splitType, splitApps,
+        ) == true
+
         private fun channelOf(engine: FlutterEngine) =
             MethodChannel(engine.dartExecutor.binaryMessenger, GlitchVpnCorePlugin.CHANNEL_NAME)
 
@@ -799,11 +827,37 @@ class GlitchVpnService : VpnService() {
         }
     }
 
-    private fun wantedInterface(intent: Intent?): TunnelInterface {
-        val splitType = intent?.getStringExtra(EXTRA_SPLIT_TYPE)
+    private fun wantedInterface(intent: Intent?): TunnelInterface = interfaceFrom(
+        addresses = intent?.getStringArrayExtra(EXTRA_ADDRESSES)?.toList(),
+        routes = intent?.getStringArrayExtra(EXTRA_ROUTES)?.toList(),
+        dns = intent?.getStringArrayExtra(EXTRA_DNS),
+        mtu = intent?.getIntExtra(EXTRA_MTU, 1500) ?: 1500,
+        splitType = intent?.getStringExtra(EXTRA_SPLIT_TYPE),
+        splitApps = intent?.getStringArrayExtra(EXTRA_SPLIT_APPS).orEmpty().toList(),
+    )
+
+    internal fun matchesHeld(
+        addresses: List<String>?,
+        routes: List<String>?,
+        dns: Array<String>?,
+        mtu: Int,
+        splitType: String?,
+        splitApps: List<String>,
+    ): Boolean = heldSession.standsFor(
+        interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps),
+    )
+
+    private fun interfaceFrom(
+        addresses: List<String>?,
+        routes: List<String>?,
+        dns: Array<String>?,
+        mtu: Int,
+        splitType: String?,
+        splitApps: List<String>,
+    ): TunnelInterface {
         val apps = appRouting(
             splitType,
-            intent?.getStringArrayExtra(EXTRA_SPLIT_APPS).orEmpty().toList(),
+            splitApps,
             packageName,
             uidOf = {
                 try { packageManager.getApplicationInfo(it, 0).uid }
@@ -813,12 +867,11 @@ class GlitchVpnService : VpnService() {
         if (splitType.isWhitelist() && !apps.onlyListed) {
             Log.w(TAG, "Whitelist holds no installed app; routing every app but this one")
         }
-        val dns = intent?.getStringExtra(EXTRA_DNS)
         return TunnelInterface(
-            addresses = intent?.getStringArrayExtra(EXTRA_ADDRESSES)?.toList() ?: listOf("10.0.0.2/32"),
-            routes = intent?.getStringArrayExtra(EXTRA_ROUTES)?.toList() ?: listOf("0.0.0.0/0"),
-            dnsServers = if (dns.isNullOrBlank()) listOf("1.1.1.1", "1.0.0.1") else listOf(dns),
-            mtu = intent?.getIntExtra(EXTRA_MTU, 1420) ?: 1420,
+            addresses = addresses ?: listOf("198.18.0.1/30"),
+            routes = routes ?: listOf("0.0.0.0/0", "198.18.0.2/32"),
+            dnsServers = interfaceDns(dns),
+            mtu = mtu,
             apps = apps,
         )
     }
@@ -1175,6 +1228,7 @@ class GlitchVpnService : VpnService() {
         Log.i(TAG, "$source received: $disconnectSource")
         if (cancelSystemStart(disconnectSource)) return Service.START_NOT_STICKY
         if (!heldSession.held && !inForeground) {
+            dismissIdleNotification(this)
             stopSelf()
             return Service.START_NOT_STICKY
         }

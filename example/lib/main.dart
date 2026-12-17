@@ -14,6 +14,7 @@ import 'package:glitch_vpn_core/vpn_stats_channel.dart';
 import 'package:glitch_vpn_core/vpn_conn_channel.dart';
 import 'package:glitch_vpn_core/vpn_server_channel.dart';
 import 'package:glitch_vpn_core/vpn_ip_channel.dart';
+import 'package:glitch_vpn_core/vpn_session_change_channel.dart';
 
 import 'hotspot_card.dart';
 import 'traffic_block_card.dart';
@@ -187,6 +188,7 @@ class CoreTestPage extends StatefulWidget {
 
 class _CoreTestPageState extends State<CoreTestPage> {
   final _configCtrl = TextEditingController(text: _sampleVlessReality);
+  final _tunMtuCtrl = TextEditingController();
   final _directRulesCtrl = TextEditingController();
   final _proxyRulesCtrl = TextEditingController();
   final _blockRulesCtrl = TextEditingController();
@@ -585,6 +587,14 @@ class _CoreTestPageState extends State<CoreTestPage> {
       final proxyPort = _proxyMode
           ? (int.tryParse(_proxyPortCtrl.text.trim()) ?? 10808)
           : null;
+      final mtuText = _tunMtuCtrl.text.trim();
+      final mtu = int.tryParse(mtuText);
+      GlitchVpnCore.instance.configure(
+        logLevel: 3,
+        dnsAddress: '1.1.1.1',
+        tunMtu: mtu,
+        usePlatformTunMtu: mtuText.isEmpty || mtu == null,
+      );
       await GlitchVpnCore.instance.connect(
         engine: _engine,
         config: _configCtrl.text.trim(),
@@ -837,6 +847,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
     _serverSub?.cancel();
     _statusSub?.cancel();
     _configCtrl.dispose();
+    _tunMtuCtrl.dispose();
     _directRulesCtrl.dispose();
     _proxyRulesCtrl.dispose();
     _blockRulesCtrl.dispose();
@@ -984,11 +995,31 @@ class _CoreTestPageState extends State<CoreTestPage> {
               color: _statusColor(upd.status),
             ),
           ),
+          if (upd.switching != null)
+            Text(
+              'switching to ${upd.switching}',
+              style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+            ),
           if (upd.reason != null && upd.reason!.isNotEmpty)
             Text(
               upd.reason!,
               style: const TextStyle(fontSize: 12, color: Colors.grey),
             ),
+          ValueListenableBuilder<VpnSessionChange?>(
+            valueListenable: VpnSessionChangeChannel.instance.listenable,
+            builder: (context, change, _) {
+              if (change == null) return const SizedBox.shrink();
+              final why = [
+                if (change.reason != null) change.reason,
+                if (change.text != null) change.text,
+              ].join(' ');
+              return Text(
+                'session change: ${change.phase} ${change.from} → ${change.engine}'
+                '${why.isEmpty ? '' : ' $why'}',
+                style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+              );
+            },
+          ),
           if (Platform.isAndroid) ...[
             Text('Android session: ${_sessionKind?.name ?? 'none'}'),
             Text('Session phase (native): ${_sessionPhase ?? 'unknown'}'),
@@ -1247,6 +1278,17 @@ class _CoreTestPageState extends State<CoreTestPage> {
               isDense: true,
               helperText:
                   'one link, or several (newline) → balancer. awg raw INI = single.',
+            ),
+          ),
+          TextField(
+            controller: _tunMtuCtrl,
+            keyboardType: TextInputType.number,
+            decoration: const InputDecoration(
+              border: OutlineInputBorder(),
+              isDense: true,
+              labelText: 'tunMtu',
+              helperText:
+                  'empty is the platform size: 9000 Windows, 1500 Android, 1420 elsewhere',
             ),
           ),
           const SizedBox(height: 8),

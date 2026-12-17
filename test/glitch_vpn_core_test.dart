@@ -259,6 +259,35 @@ void main() {
     expect(calls, 2);
   });
 
+  group('the tunnel packet size', () {
+    test('is the platform one unless the caller set it', () {
+      expect(
+        GlitchVpnCore.tunnelPacketSize(windows: true, android: false),
+        9000,
+      );
+      expect(
+        GlitchVpnCore.tunnelPacketSize(windows: false, android: true),
+        1500,
+      );
+      expect(
+        GlitchVpnCore.tunnelPacketSize(windows: true, android: true),
+        1500,
+      );
+      expect(
+        GlitchVpnCore.tunnelPacketSize(windows: false, android: false),
+        GlitchVpnCoreConfig.defaultTunMtu,
+      );
+      expect(
+        GlitchVpnCore.tunnelPacketSize(
+          set: 1280,
+          windows: true,
+          android: false,
+        ),
+        1280,
+      );
+    });
+  });
+
   group('Android tunnel families', () {
     test('a v6-only config with IPv6 off keeps no address', () {
       final t = GlitchVpnCore.debugTunnelFamilies([
@@ -266,31 +295,56 @@ void main() {
       ], disableIPv6: true);
       expect(t.addresses, isEmpty);
       expect(t.routes, isEmpty);
+      expect(t.dnsServers, isEmpty);
     });
 
     test('a v6 address routes ::/0 into the tunnel', () {
       final t = GlitchVpnCore.debugTunnelFamilies([
-        '10.0.0.2/32',
-        'fd00::2/128',
+        '198.18.0.1/30',
+        'fdfe:dcba:9876::1/126',
       ], disableIPv6: false);
-      expect(t.addresses, ['10.0.0.2/32', 'fd00::2/128']);
-      expect(t.routes, ['0.0.0.0/0', '::/0']);
+      expect(t.addresses, ['198.18.0.1/30', 'fdfe:dcba:9876::1/126']);
+      expect(t.routes, [
+        '0.0.0.0/0',
+        '198.18.0.2/32',
+        '::/0',
+        'fdfe:dcba:9876::2/128',
+      ]);
+      expect(t.dnsServers, ['198.18.0.2', 'fdfe:dcba:9876::2']);
+    });
+
+    test('the resolver is not the interface and not a public one', () {
+      final t = GlitchVpnCore.debugTunnelFamilies(const [
+        '198.18.0.1/30',
+        'fdfe:dcba:9876::1/126',
+      ], disableIPv6: false);
+      final own = t.addresses.map((a) => a.split('/').first).toSet();
+      expect(t.dnsServers, isNot(contains('1.1.1.1')));
+      expect(t.dnsServers, isNot(contains('1.0.0.1')));
+      for (final dns in t.dnsServers) {
+        expect(own, isNot(contains(dns)));
+        expect(dns.startsWith('10.'), isFalse);
+        expect(dns.startsWith('192.168.'), isFalse);
+        expect(dns.startsWith('172.16.'), isFalse);
+      }
     });
 
     test('disableIPv6 drops the v6 address and its route', () {
       final t = GlitchVpnCore.debugTunnelFamilies([
-        '10.0.0.2/32',
-        'fd00::2/128',
+        '198.18.0.1/30',
+        'fdfe:dcba:9876::1/126',
       ], disableIPv6: true);
-      expect(t.addresses, ['10.0.0.2/32']);
-      expect(t.routes, ['0.0.0.0/0']);
+      expect(t.addresses, ['198.18.0.1/30']);
+      expect(t.routes, ['0.0.0.0/0', '198.18.0.2/32']);
+      expect(t.dnsServers, ['198.18.0.2']);
     });
 
     test('a v4-only tunnel routes no v6', () {
       final t = GlitchVpnCore.debugTunnelFamilies([
-        '10.0.0.2/32',
+        '198.18.0.1/30',
       ], disableIPv6: false);
-      expect(t.routes, ['0.0.0.0/0']);
+      expect(t.routes, ['0.0.0.0/0', '198.18.0.2/32']);
+      expect(t.dnsServers, ['198.18.0.2']);
     });
   });
 

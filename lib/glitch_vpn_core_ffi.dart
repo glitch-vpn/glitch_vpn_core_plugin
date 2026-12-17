@@ -17,7 +17,9 @@ enum GlitchVpnCoreFfiEventCode {
   engineStopRejectedNotRunning(507),
   serviceReattached(508),
   serviceGone(509),
+  sessionSwap(510),
   statsEvent(300),
+  ownTrafficEvent(304),
   statsError(301),
   serverEvent(302),
   ipEvent(303),
@@ -53,6 +55,8 @@ enum GlitchVpnCoreFfiEventCode {
         return GlitchVpnCoreFfiEventCode.serviceReattached;
       case 509:
         return GlitchVpnCoreFfiEventCode.serviceGone;
+      case 510:
+        return GlitchVpnCoreFfiEventCode.sessionSwap;
       case 300:
         return GlitchVpnCoreFfiEventCode.statsEvent;
       case 301:
@@ -61,6 +65,8 @@ enum GlitchVpnCoreFfiEventCode {
         return GlitchVpnCoreFfiEventCode.serverEvent;
       case 303:
         return GlitchVpnCoreFfiEventCode.ipEvent;
+      case 304:
+        return GlitchVpnCoreFfiEventCode.ownTrafficEvent;
       case 305:
         return GlitchVpnCoreFfiEventCode.pingResultEvent;
       case 400:
@@ -86,6 +92,10 @@ class GlitchVpnCoreFfi {
   /// `EngineStart` did not reach the Windows service, or its answer did not
   /// arrive; `EngineIsRunning` answers it when the service said nothing.
   static const serviceUnavailable = 2;
+
+  /// A start with `swap` that the standing tunnel cannot carry. Nothing was
+  /// touched; the caller stops the session and starts the next.
+  static const sessionChangeReplace = 3;
 
   static Future<void> preloadInBackground() => Isolate.run(_backgroundOpen);
 
