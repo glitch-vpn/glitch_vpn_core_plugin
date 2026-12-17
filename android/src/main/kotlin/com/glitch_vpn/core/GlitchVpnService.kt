@@ -57,6 +57,7 @@ class GlitchVpnService : VpnService() {
         const val EXTRA_SPLIT_TYPE = "splitType"
         const val EXTRA_SPLIT_APPS = "splitApps"
         internal const val EXTRA_SYSTEM_START_ATTEMPT = "systemStartAttempt"
+        internal const val EXTRA_SESSION = "session"
 
         const val EXTRA_RESULT_RECEIVER = "com.glitch_vpn.core.EXTRA_RESULT_RECEIVER"
         const val EXTRA_FD    = "com.glitch_vpn.core.EXTRA_FD"
@@ -71,6 +72,9 @@ class GlitchVpnService : VpnService() {
         private const val INTERACTIVE_POLL_MS = 1_000L
         private const val SCREEN_OFF_POLL_MS = 15_000L
 
+        // Past the 15 s Dart waits for the old engine's stop.
+        private const val REPLACE_LIMIT_MS = 30_000L
+
         /**
          * The session's phase, from any thread of the app's process. A change,
          * and the service's stop, is announced by an [ACTION_SESSION_PHASE]
@@ -80,6 +84,16 @@ class GlitchVpnService : VpnService() {
             private set
 
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
+        internal val currentSession: Long? get() = instance?.sessions?.current
+
+        /**
+         * The engine of [session] is about to stop for a session that replaces
+         * it. A direct call on the main thread, so it is done before the stop.
+         */
+        internal fun beginReplace(session: Long?) {
+            instance?.beginReplace(session)
+        }
+
         private val headlessDisconnect = HeadlessDisconnect()
         private val headlessHandler by lazy { Handler(Looper.getMainLooper()) }
         private val headlessEngines = HashMap<Int, FlutterEngine>()
@@ -167,7 +181,7 @@ class GlitchVpnService : VpnService() {
          */
         fun alwaysOnState(): Pair<Boolean, Boolean>? {
             val svc = instance ?: return null
-            if (svc.ownerPfd == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
+            if (!svc.heldSession.hasInterface || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return null
             return svc.isAlwaysOn to svc.isLockdownEnabled
         }
 
@@ -223,8 +237,7 @@ class GlitchVpnService : VpnService() {
     @Volatile private var disconnecting: Boolean = false
     private var finalized = false
 
-    private val heldSession = ServiceSession()
-    private var ownerPfd: ParcelFileDescriptor? = null
+    private val heldSession = ServiceSession { Log.w(TAG, "PFD close error: ${it.message}") }
 
     // Delayed callbacks act only for the session that posted them.
     private val sessions = SessionGeneration()
@@ -247,6 +260,11 @@ class GlitchVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         Log.i(TAG, "onStartCommand action=$action")
+        if (!sessions.isEndedBy(intent.endedSession())) {
+            Log.i(TAG, "$action names an earlier session: nothing to do")
+            stopIfIdle()
+            return if (heldSession.held) Service.START_STICKY else Service.START_NOT_STICKY
+        }
 
         return when (action) {
             ACTION_DISCONNECT -> handleActionDisconnect()
@@ -268,6 +286,9 @@ class GlitchVpnService : VpnService() {
 
     private fun Intent?.systemStartAttempt(): Long? =
         this?.getLongExtra(EXTRA_SYSTEM_START_ATTEMPT, 0L)?.takeIf { it != 0L }
+
+    private fun Intent?.endedSession(): Long? =
+        this?.getLongExtra(EXTRA_SESSION, 0L)?.takeIf { it != 0L }
 
     private fun currentPhase(foreground: Boolean = inForeground): SessionPhase =
         sessionPhase(foreground, heldSession.held, connected, disconnecting, link)
@@ -551,10 +572,14 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun markConnected() {
+        // An update the old engine's connect sent can arrive after its stop.
+        if (heldSession.replacing) return
         if (!connected) {
             connected = true
             connectedSinceMs = System.currentTimeMillis()
         }
+        // Not before: while the tunnel stands it is the app's default network.
+        if (heldSession.engineStarted()) followDefaultNetwork(SessionKind.Proxy)
         publishPhase()
     }
 
@@ -631,7 +656,10 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun sendSessionReady(intent: Intent?, fd: Int?) {
-        val data = Bundle().apply { if (fd != null) putInt(EXTRA_FD, fd) }
+        val data = Bundle().apply {
+            putLong(EXTRA_SESSION, sessions.current)
+            if (fd != null) putInt(EXTRA_FD, fd)
+        }
         sendStartResult(intent, RESULT_SESSION_READY, data)
     }
 
@@ -729,7 +757,7 @@ class GlitchVpnService : VpnService() {
             stopIfIdle()
             return Service.START_NOT_STICKY
         }
-        if (!systemStarts.allowsConnect(kind)) {
+        if (!systemStarts.allowsConnect(kind, heldSession.kind, alwaysOnState()?.first)) {
             sendStartError(intent, "ALWAYS_ON_REQUIRES_VPN", "Android always-on requires a VPN tunnel")
             return Service.START_NOT_STICKY
         }
@@ -831,8 +859,8 @@ class GlitchVpnService : VpnService() {
 
         return try {
             // fdsan: keep the PFD (no detachFd) - Java retains ownership; Go
-            // dup()s the raw fd and closes only its copy; handleActionFinalize()
-            // closes the original via PFD.close().
+            // dup()s the raw fd and closes only its copy; ServiceSession closes
+            // the original.
             val pfd = builder.establish()
             if (pfd == null) {
                 releaseHeldSession()
@@ -853,33 +881,38 @@ class GlitchVpnService : VpnService() {
     private fun holdSession(intent: Intent?, kind: SessionKind, pfd: ParcelFileDescriptor?): Int {
         val fd = pfd?.fd
         if (heldSession.kind != kind) stopFollowingDefaultNetwork()
-        // establish() has already replaced the interface when switching tunnels.
-        closeOwnedTunnel()
-        ownerPfd = pfd
-        heldSession.hold(kind)
+        heldSession.hold(kind, pfd)
         finalized = false
         sessionStartedAtMs = SystemClock.elapsedRealtime()
         startTrafficCount()
         stopKeepAliveUpdates()
         startKeepAliveUpdates()
-        followDefaultNetwork(kind)
+        if (kind == SessionKind.Tunnel || !heldSession.hasInterface) followDefaultNetwork(kind)
         sendSessionReady(intent, fd)
         return Service.START_STICKY
     }
 
     private fun releaseHeldSession() {
         stopFollowingDefaultNetwork()
-        closeOwnedTunnel()
         heldSession.release()
         systemStarts.connectEnded()
     }
 
-    private fun closeOwnedTunnel() {
-        val pfd = ownerPfd ?: return
-        ownerPfd = null
-        try { pfd.close() } catch (t: Throwable) {
-            Log.w(TAG, "PFD close error: ${t.message}")
-        }
+    private fun beginReplace(session: Long?) {
+        if (!sessions.isEndedBy(session) || !heldSession.held || disconnecting || finalized) return
+        heldSession.beginReplace()
+        stopKeepAliveUpdates()
+        resetConnectionState()
+        publishPhase()
+        refreshNotification()
+        // The isolate that asked can be gone before its start arrives.
+        val replaced = sessions.current
+        mainHandler.postDelayed({
+            if (sessions.isCurrent(replaced) && heldSession.replacing) {
+                Log.w(TAG, "No session took the place of the stopped one: finalizing")
+                handleActionFinalize()
+            }
+        }, REPLACE_LIMIT_MS)
     }
 
     // Below 24 there is no default-network callback; the core's liveness
@@ -1011,7 +1044,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun applyUnderlyingNetworks(networks: Array<Network>?) {
-        if (ownerPfd == null || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) return
+        if (!heldSession.hasInterface || Build.VERSION.SDK_INT < Build.VERSION_CODES.LOLLIPOP_MR1) return
         try {
             setUnderlyingNetworks(networks)
         } catch (t: Throwable) {
@@ -1301,9 +1334,6 @@ class GlitchVpnService : VpnService() {
         
         releaseWakeLock()
 
-        // Close the PFD - Kotlin owns the original fd, Go works with a dup'd copy.
-        // Go already closed its dup'd copy when the engine stopped.
-        closeOwnedTunnel()
         heldSession.release()
 
         try {
@@ -1329,7 +1359,6 @@ class GlitchVpnService : VpnService() {
         stopKeepAliveUpdates()
         releaseWakeLock()
         Log.i(TAG, "onDestroy finalized=$finalized")
-        closeOwnedTunnel()
         heldSession.release()
         if (instance == this) {
             instance = null

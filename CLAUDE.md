@@ -130,6 +130,14 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   `SYSTEM_START_CANCELLED`. The session's phase (`GlitchVpnService.phase`) is
   computed in one place, `sessionPhase`, and each change is broadcast to the
   app's own package.
+- `connect(replace: true)` is the one way from a running session to another;
+  its order, and who closes the Android descriptor when, is in
+  `wiki/Getting-Started.md`, *Replacing a session*. The core's events name no
+  session: those between the old engine's stop and the new engine's start are
+  the old one's, and an end sent to the Android service carries its session's
+  number (`SessionGeneration`). On Windows it asks the service for a hold
+  (`SetTrafficBlock({"holdSeconds":30,...})`) before the old engine's one
+  `EngineStop`: a second stop before the new start ends the hold.
 - Unit tests never load the native library; anything end-to-end lives in the
   core repo's `internal/smoke`.
 

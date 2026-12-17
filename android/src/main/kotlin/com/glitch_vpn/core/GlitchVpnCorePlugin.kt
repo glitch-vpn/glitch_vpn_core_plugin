@@ -383,7 +383,9 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             // A service that is not in the foreground holds no session and no
             // notification: starting it only to finalise would be all it did.
             "stopTunnel" -> {
-                if (GlitchVpnService.inForeground) requestFinalizeFromService()
+                if (GlitchVpnService.inForeground) {
+                    sendSessionEnd(GlitchVpnService.ACTION_FINALIZE, call)
+                }
                 result.success(true)
             }
 
@@ -399,8 +401,9 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             "showNotificationPhase" -> {
                 when (call.argument<String>("phase")) {
                     "connected" -> pushNotificationUpdate(texts = null, countryLine = null, connected = true)
+                    "replacing" -> GlitchVpnService.beginReplace(call.endedSession())
                     "disconnecting" -> if (GlitchVpnService.sessionKind != null) {
-                        sendServiceAction(GlitchVpnService.ACTION_DISCONNECTING)
+                        sendSessionEnd(GlitchVpnService.ACTION_DISCONNECTING, call)
                     }
                 }
                 result.success(true)
@@ -667,7 +670,10 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                             null
                         }
                         if (!kind.startIsReady(fd)) result?.error("NO_FD", "Service returned invalid FD", null)
-                        else result?.success(fd)
+                        else result?.success(hashMapOf(
+                            "fd" to fd,
+                            "session" to resultData?.getLong(GlitchVpnService.EXTRA_SESSION),
+                        ))
                     }
                     GlitchVpnService.RESULT_SESSION_ERROR -> {
                         val msg = resultData?.getString(GlitchVpnService.EXTRA_ERROR) ?: "Unknown error"
@@ -707,7 +713,13 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         })
     }
 
-    private fun requestFinalizeFromService() = sendServiceAction(GlitchVpnService.ACTION_FINALIZE)
+    // An isolate that did not start the session names none: it means the one held now.
+    private fun MethodCall.endedSession(): Long? =
+        argument<Number>("session")?.toLong() ?: GlitchVpnService.currentSession
+
+    private fun sendSessionEnd(action: String, call: MethodCall) = sendServiceAction(action) {
+        call.endedSession()?.let { putExtra(GlitchVpnService.EXTRA_SESSION, it) }
+    }
 
     private fun pushNotificationUpdate(
         texts: NotificationTexts?,

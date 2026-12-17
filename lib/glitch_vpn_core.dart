@@ -632,6 +632,35 @@ class GlitchVpnCore {
   static Future<T> _withTransitionLock<T>(Future<T> Function() action) async =>
       _transitionMutex.runExclusive(action);
 
+  // From the old engine's stop until the new engine's start is asked, or, with
+  // that stop still unreported, until the new engine's first event. The core
+  // names no session in its events, and every one that arrives in between is
+  // the old session's.
+  static bool _replacing = false;
+
+  // The new engine's start is asked: an event that says it starts is its own.
+  static bool _startAsked = false;
+
+  // Completes with the old engine's own report of its stop.
+  static Completer<void>? _replacedStop;
+
+  // An engine had not ended within [stopReportLimit] while a start went ahead.
+  // Its `disconnected` can still come, with no `disconnecting` before it, and so
+  // can an error.
+  static bool _stopReportOwed = false;
+
+  static int _errorsHeard = 0;
+
+  // The Windows service holds the traffic until the new session is up. The
+  // engine's start ends that hold, up or failed.
+  static bool _trafficHeld = false;
+
+  static int _disconnectsAsked = 0;
+
+  // The session the Android service gave this isolate's last start. Null for a
+  // session another isolate started: the service then takes the one it holds.
+  static int? _serviceSession;
+
   /// How long a connect waits for a stop in progress to report its end.
   static const stopReportLimit = Duration(seconds: 15);
 
@@ -1299,6 +1328,7 @@ class GlitchVpnCore {
     _attachCoreEvents();
 
     instance._startLogRetention();
+    if (_replacing) return;
 
     try {
       final active =
@@ -1566,17 +1596,25 @@ class GlitchVpnCore {
     );
   }
 
-  static Future<int> _prepareTunnel(Map<String, Object?> args) async {
-    final int? fd;
+  static Future<int?> _openServiceSession(
+    String method,
+    Map<String, Object?> args,
+  ) async {
     try {
-      fd = await _ch.invokeMethod<int>('prepareTunnel', {
+      final opened = await _ch.invokeMapMethod<String, Object?>(method, {
         ...args,
         'systemStartAttempt': ?_systemStartAttempt,
       });
+      _serviceSession = opened?['session'] as int?;
+      return opened?['fd'] as int?;
     } on Object catch (e) {
-      _emitAndroidStartRefusal('prepareTunnel', e);
+      _emitAndroidStartRefusal(method, e);
       rethrow;
     }
+  }
+
+  static Future<int> _prepareTunnel(Map<String, Object?> args) async {
+    final fd = await _openServiceSession('prepareTunnel', args);
     if (fd == null || fd == -1) {
       throw _refuse('PREPARE_TUNNEL_FAILED', 'prepareTunnel failed');
     }
@@ -1597,7 +1635,8 @@ class GlitchVpnCore {
 
   /// Finalizes the Android foreground service for either session kind.
   /// Use [disconnect] to stop the engine and finalize its service.
-  static Future<void> stopTunnel() => _ch.invokeMethod('stopTunnel');
+  static Future<void> stopTunnel() =>
+      _ch.invokeMethod('stopTunnel', {'session': ?_serviceSession});
 
   static Future<void> _stopSessionSilently() async {
     _activeProxyUser = '';
@@ -1611,14 +1650,12 @@ class GlitchVpnCore {
     VpnNotificationTexts notification,
   ) async {
     try {
-      await _ch.invokeMethod<void>('startProxySession', {
+      await _openServiceSession('startProxySession', {
         'notification': notification.toMap(),
-        'systemStartAttempt': ?_systemStartAttempt,
       });
-    } on Object catch (e) {
+    } on Object {
       _activeProxyUser = '';
       _activeProxyPass = '';
-      _emitAndroidStartRefusal('startProxySession', e);
       rethrow;
     }
   }
@@ -1640,14 +1677,122 @@ class GlitchVpnCore {
 
   // Best-effort: the notification follows the session, it never decides it.
   static Future<void> _showNotificationPhase(String phase) async {
-    if (!Platform.isAndroid) return;
+    if (!_isAndroid) return;
     try {
-      await _ch.invokeMethod('showNotificationPhase', {'phase': phase});
+      await _ch.invokeMethod('showNotificationPhase', {
+        'phase': phase,
+        'session': ?_serviceSession,
+      });
     } catch (_) {}
   }
 
+  static const _replaceCancelled = 'REPLACE_CANCELLED';
+
+  /// Stops the running engine for the session that takes its place. The Android
+  /// service keeps the session's interface and its foreground.
+  static Future<void> _stopReplacedEngine() async {
+    _replacing = true;
+    VpnStatusChannel.instance.emit(VpnStatus.connecting);
+    _resetSessionChannels();
+    await _showNotificationPhase('replacing');
+    if (_sessionInService) await _holdTraffic();
+
+    final stopped = _replacedStop = Completer<void>();
+    // Once only: the core takes a second stop for a disconnect, and ends the
+    // hold with it.
+    if (_askEngineStop()) {
+      await stopped.future.timeout(
+        stopReportLimit,
+        onTimeout: () => _stopReportOwed = true,
+      );
+      // A start the stop caught can fail after the stop has reported. The core
+      // counts its engine as running until that failure is on its way here.
+      for (var i = 0; i < 50 && _runningEngine().isNotEmpty; i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+      _stopReportOwed |= _runningEngine().isNotEmpty;
+    }
+    _replacedStop = null;
+    _activeTunnel = null;
+    _giveUpReplaceIfDisconnectAsked();
+  }
+
+  static void _giveUpReplaceIfDisconnectAsked() {
+    if (_disconnectsAsked == 0) return;
+    throw PlatformException(
+      code: _replaceCancelled,
+      message: 'disconnect() during the replace',
+    );
+  }
+
+  /// Has the Windows service hold the traffic outside the tunnel until the next
+  /// session is up, by the traffic block's rules. Any answer but `applied`
+  /// holds nothing, an older core's among them, and the replace goes on. The
+  /// local networks stay reachable: a hold counts only while the block is off,
+  /// and then nothing else keeps them from the person, whatever the block was
+  /// last set to.
+  static Future<void> _holdTraffic() async {
+    try {
+      _trafficHeld =
+          await _askTrafficBlock('{"holdSeconds":30,"localNetworks":true}') ==
+          TrafficBlockResult.applied;
+    } catch (_) {}
+  }
+
+  /// For a replace that gives up before its engine's start.
+  static Future<void> _letTrafficGo() async {
+    _trafficHeld = false;
+    try {
+      await _askTrafficBlock('{"holdSeconds":0}');
+    } catch (_) {}
+  }
+
+  static void _endReplacedStop() {
+    final stop = _replacedStop;
+    if (stop != null && !stop.isCompleted) stop.complete();
+  }
+
+  /// Runs a start under the transition lock. One that replaces a session and
+  /// ends before its own engine was asked to start ends the replaced one too:
+  /// its engine has stopped, and nobody else lets its interface go.
+  static Future<void> _runStart(Future<void> Function() start) =>
+      _withTransitionLock(() async {
+        try {
+          await start();
+        } on Object catch (e) {
+          if (_trafficHeld) await _letTrafficGo();
+          if (_replacing) await _endReplacedSession(e);
+          rethrow;
+        } finally {
+          _replacing = false;
+          _replacedStop = null;
+        }
+      });
+
+  static Future<void> _endReplacedSession(Object failure) async {
+    final cancelled =
+        failure is PlatformException && failure.code == _replaceCancelled;
+    // Most refusals have said why already.
+    if (!cancelled &&
+        VpnStatusChannel.instance.value.status == VpnStatus.connecting) {
+      _emitStepFailure('connect', failure);
+    }
+    await _stopSessionSilently();
+    _activeTunnel = null;
+    _resetSessionChannels();
+    if (cancelled) VpnStatusChannel.instance.emit(VpnStatus.disconnected);
+  }
+
+  /// With [replace], puts this session in the place of the running one. The
+  /// status goes from `connected` to `connecting` and back, never through
+  /// `disconnected`, and on Android the tunnel's interface stays up until the
+  /// new one stands. A replace that fails, a refusal below included, ends as a
+  /// connect that fails: the running session is over too. With no session
+  /// running it is a plain connect.
+  ///
   /// Throws [PlatformException] when the start is refused, and every refusal
-  /// except `BUSY` and `SYSTEM_START_CANCELLED` sets [onStatusChanged] to error.
+  /// except `BUSY`, `SYSTEM_START_CANCELLED` and `REPLACE_CANCELLED` sets
+  /// [onStatusChanged] to error.
   /// A start the core accepts
   /// and that fails afterwards (a bad link, missing geo files, a failed
   /// handshake) does not throw: it arrives on [onStatusChanged] only.
@@ -1667,7 +1812,11 @@ class GlitchVpnCore {
   /// - `INVALID_PROXY_PORT`: Android proxy ports must be in 1–65535.
   ///
   /// The exception carries its source's own message:
-  /// - `BUSY`: a session is connecting or connected and keeps its status.
+  /// - `BUSY`: a session is connecting or connected and keeps its status. Not
+  ///   with [replace].
+  /// - `REPLACE_CANCELLED`: [disconnect] was called before the engine of the
+  ///   new session was asked to start. Both sessions are over and the status is
+  ///   `disconnected`.
   /// - Android's code from preparing the tunnel (`DENIED`,
   ///   `CONSENT_CLOSED_AT_ONCE`, `NOTIFICATIONS_DENIED`, `TUN_ERROR`, ...);
   ///   the status reason names it. `CONSENT_CLOSED_AT_ONCE` is the consent
@@ -1676,7 +1825,7 @@ class GlitchVpnCore {
   /// - `FOREGROUND_SERVICE_START_NOT_ALLOWED`: Android refused to start or
   ///   promote the foreground service.
   /// - `ALWAYS_ON_REQUIRES_VPN`: a proxy was requested for Android's
-  ///   always-on VPN start.
+  ///   always-on VPN start, or in place of a tunnel Android keeps always on.
   /// - `SYSTEM_START_CANCELLED`: Disconnect cancelled the Android system
   ///   start whose handler called `connect()`.
   /// - `XRAY_START_FAILED`, `MIHOMO_START_FAILED`: the
@@ -1736,8 +1885,9 @@ class GlitchVpnCore {
     // Windows, not in proxy mode: false connects through the running service
     // or throws SERVICE_NOT_RUNNING.
     bool allowElevation = true,
+    bool replace = false,
   }) async {
-    await _withTransitionLock(() async {
+    await _runStart(() async {
       await _checkSystemStart();
       await awaitStopReported();
       final currentStatus = VpnStatusChannel.instance.value.status;
@@ -1747,12 +1897,16 @@ class GlitchVpnCore {
         debugPrint(
           'GlitchVpnCore.connect: force cleanup from stale status $currentStatus',
         );
+        _stopReportOwed |= currentStatus == VpnStatus.disconnecting;
+        _replacing = _stopReportOwed;
         await _stopSessionSilently();
         _activeTunnel = null;
         _clearStopPending();
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
         // Let listeners react to the forced disconnected state.
         await Future.delayed(const Duration(milliseconds: 100));
+      } else if (currentStatus != VpnStatus.disconnected && replace) {
+        await _stopReplacedEngine();
       } else if (currentStatus != VpnStatus.disconnected) {
         // No status: the session in progress keeps its own.
         throw PlatformException(
@@ -2034,11 +2188,17 @@ class GlitchVpnCore {
   static Future<void> _reconcileStop() async {
     bool stopping() =>
         _sessionInService &&
-        VpnStatusChannel.instance.value.status == VpnStatus.disconnecting;
+        (_replacedStop != null ||
+            VpnStatusChannel.instance.value.status == VpnStatus.disconnecting);
     while (stopping()) {
       final engine = await _askRunningEngine();
       if (engine != null) {
-        if (engine.isEmpty && stopping()) await _finalizeStuckStop();
+        if (engine.isNotEmpty || !stopping()) return;
+        if (_replacedStop != null) {
+          _endReplacedStop();
+        } else {
+          await _finalizeStuckStop();
+        }
         return;
       }
       await Future<void>.delayed(_serviceAskInterval);
@@ -2107,14 +2267,22 @@ class GlitchVpnCore {
   }) async {
     final notification = _isAndroid ? proxyNotification : null;
     if (notification != null) await _startProxyService(notification);
+    if (_replacing) _giveUpReplaceIfDisconnectAsked();
 
     final goneServices = _goneServices;
     final int res;
+    // An engine whose stop has reported has nothing more to say.
+    _replacing &= _stopReportOwed;
+    _startAsked = true;
     try {
       res = await _awaitWithErrorStatus('EngineStart', start);
+      _trafficHeld = false;
     } catch (_) {
-      if (notification != null) await _stopSessionSilently();
+      if (_isAndroid) await _stopSessionSilently();
       rethrow;
+    } finally {
+      _startAsked = false;
+      _replacing = false;
     }
     if (res == 0) _activeTunnel = engine;
     final failed = '${engine.toUpperCase()}_START_FAILED';
@@ -2132,12 +2300,29 @@ class GlitchVpnCore {
         VpnStatus.error,
         reason: 'EngineStart=$res',
       );
-      if (notification != null) await _stopSessionSilently();
+      if (_isAndroid) await _stopSessionSilently();
       throw PlatformException(
         code: failed,
         message: 'EngineStart($engine)=$res',
       );
     }
+  }
+
+  /// Whether an error that arrives while an older engine's end is owed is the
+  /// session's own. The core does not say whose it is, but counts an engine as
+  /// running from the request of its start until just after its failure is
+  /// reported.
+  static Future<bool> _sessionFailed() async {
+    final heard = ++_errorsHeard;
+    for (var asked = 0; await _askRunningEngine() != ''; asked++) {
+      final connecting =
+          VpnStatusChannel.instance.value.status == VpnStatus.connecting;
+      if (!connecting && asked >= 5) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      // A later error speaks for the session, and so does its end.
+      if (heard != _errorsHeard || !_sessionHeld) return false;
+    }
+    return _sessionHeld && !_replacing;
   }
 
   // A start the service accepted can have no engine behind it for two reasons:
@@ -2244,22 +2429,6 @@ class GlitchVpnCore {
     VpnStatusChannel.instance.emit(VpnStatus.connecting);
     _resetSessionChannels();
 
-    int fd = -1;
-    if (Platform.isAndroid && !proxyMode) {
-      final tunnel = debugTunnelFamilies(const [
-        _tunAddressV4,
-        _tunAddressV6,
-      ], disableIPv6: routing?.disableIPv6 ?? false);
-      fd = await _prepareTunnel({
-        'notification': notification.toMap(),
-        'addresses': tunnel.addresses,
-        'routes': tunnel.routes,
-        'dns': effectiveDns,
-        'mtu': effectiveTunMtu,
-        'splitType': effectiveSplitType.name,
-        'splitApps': effectiveSplitApps,
-      });
-    }
     _withErrorStatus(
       'SetTun2SocksConfig',
       () =>
@@ -2299,6 +2468,24 @@ class GlitchVpnCore {
     if (xudpConcurrency != null) opts['xudpConcurrency'] = '$xudpConcurrency';
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
     _applyIpResolveOpts(opts, resolveExternalIp: resolveExternalIp);
+
+    // Last before the start: a step that throws here leaves no interface up.
+    int fd = -1;
+    if (_isAndroid && !proxyMode) {
+      final tunnel = debugTunnelFamilies(const [
+        _tunAddressV4,
+        _tunAddressV6,
+      ], disableIPv6: routing?.disableIPv6 ?? false);
+      fd = await _prepareTunnel({
+        'notification': notification.toMap(),
+        'addresses': tunnel.addresses,
+        'routes': tunnel.routes,
+        'dns': effectiveDns,
+        'mtu': effectiveTunMtu,
+        'splitType': effectiveSplitType.name,
+        'splitApps': effectiveSplitApps,
+      });
+    }
 
     await _startEngine(
       'xray',
@@ -2358,23 +2545,6 @@ class GlitchVpnCore {
     VpnStatusChannel.instance.emit(VpnStatus.connecting);
     _resetSessionChannels();
 
-    int fd = -1;
-    if (Platform.isAndroid && !proxyMode) {
-      final tunnel = debugTunnelFamilies(const [
-        _tunAddressV4,
-        _tunAddressV6,
-      ], disableIPv6: routing?.disableIPv6 ?? false);
-      fd = await _prepareTunnel({
-        'notification': notification.toMap(),
-        'addresses': tunnel.addresses,
-        'routes': tunnel.routes,
-        'dns': effectiveDns,
-        'mtu': _config.tunMtu,
-        'splitType': effectiveSplitType.name,
-        'splitApps': effectiveSplitApps,
-      });
-    }
-
     final opts = <String, String>{...?routing?.toOpts()};
     if (balancerStrategy.isNotEmpty) {
       opts['balancerStrategy'] = balancerStrategy;
@@ -2401,6 +2571,24 @@ class GlitchVpnCore {
     );
     if (fingerprint.trim().isNotEmpty) opts['fingerprint'] = fingerprint.trim();
     _applyIpResolveOpts(opts, resolveExternalIp: resolveExternalIp);
+
+    // Last before the start: a step that throws here leaves no interface up.
+    int fd = -1;
+    if (_isAndroid && !proxyMode) {
+      final tunnel = debugTunnelFamilies(const [
+        _tunAddressV4,
+        _tunAddressV6,
+      ], disableIPv6: routing?.disableIPv6 ?? false);
+      fd = await _prepareTunnel({
+        'notification': notification.toMap(),
+        'addresses': tunnel.addresses,
+        'routes': tunnel.routes,
+        'dns': effectiveDns,
+        'mtu': _config.tunMtu,
+        'splitType': effectiveSplitType.name,
+        'splitApps': effectiveSplitApps,
+      });
+    }
 
     await _startEngine(
       'mihomo',
@@ -2501,8 +2689,17 @@ class GlitchVpnCore {
   /// While a stop is already in progress, a later call
   /// leaves that stop as it is. Once the stop has been pending for longer than
   /// [stopReportLimit], the call finalizes the service so Disconnecting can
-  /// clear.
+  /// clear. Called during a [connect] that replaces a session, it ends both.
   Future<void> disconnect() async {
+    _disconnectsAsked++;
+    try {
+      await _disconnect();
+    } finally {
+      _disconnectsAsked--;
+    }
+  }
+
+  static Future<void> _disconnect() async {
     if (_isAndroid || _systemStartAttempt != null) {
       try {
         final cancelled = await _ch.invokeMethod<bool>(
@@ -2526,18 +2723,8 @@ class GlitchVpnCore {
       _stopPendingSince = _now();
       VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
 
-      // `_activeTunnel` may be empty after UI restore.
-      String engine = _activeTunnel ?? '';
-      try {
-        final active =
-            (debugActiveEngine ?? GlitchVpnCoreFfi.instance.activeEngine)();
-        if (active.isNotEmpty) engine = active;
-      } catch (_) {}
-
-      // No running core, or one that refused the stop: no report of the
-      // stop's end will arrive to do the cleanup.
-      final stop = debugEngineStop ?? GlitchVpnCoreFfi.instance.engineStop;
-      if (engine.isEmpty || stop(engine) != 0) {
+      // No report of the stop's end will arrive to do the cleanup.
+      if (!_askEngineStop()) {
         _clearStopPending();
         await _stopSessionSilently();
         _activeTunnel = null;
@@ -2547,11 +2734,29 @@ class GlitchVpnCore {
     });
   }
 
+  static String _runningEngine() {
+    try {
+      return (debugActiveEngine ?? GlitchVpnCoreFfi.instance.activeEngine)();
+    } catch (_) {
+      return '';
+    }
+  }
+
+  /// False when no core runs, or it refused the stop: no report will follow.
+  static bool _askEngineStop() {
+    final active = _runningEngine();
+    // `_activeTunnel` may be empty after UI restore.
+    final engine = active.isNotEmpty ? active : _activeTunnel ?? '';
+    final stop = debugEngineStop ?? GlitchVpnCoreFfi.instance.engineStop;
+    return engine.isNotEmpty && stop(engine) == 0;
+  }
+
   static Future<void> _onNativeCall(MethodCall call) async {
     switch (call.method) {
       // The UI that held the core's events is gone; this isolate runs the
       // session the system started and must hear it end.
       case 'reclaimStatus':
+        _serviceSession = null;
         (debugReclaimStatus ?? GlitchVpnCoreFfi.instance.reclaimStatus)();
         VpnHotspotChannel.instance.coreReattached();
         break;
@@ -2591,6 +2796,12 @@ class GlitchVpnCore {
     }
   }
 
+  static const _startEvents = {
+    GlitchVpnCoreFfiEventCode.engineConnecting,
+    GlitchVpnCoreFfiEventCode.engineConnected,
+    GlitchVpnCoreFfiEventCode.engineAlreadyRunning,
+  };
+
   static const _sessionEvents = {
     GlitchVpnCoreFfiEventCode.engineConnecting,
     GlitchVpnCoreFfiEventCode.engineConnected,
@@ -2612,6 +2823,14 @@ class GlitchVpnCore {
       if (ev == GlitchVpnCoreFfiEventCode.engineConnected ||
           ev == GlitchVpnCoreFfiEventCode.engineAlreadyRunning) {
         await _reconcileSession();
+      }
+      return;
+    }
+    if (_startAsked && _startEvents.contains(ev)) _replacing = false;
+    if (_replacing && _sessionEvents.contains(ev)) {
+      if (ev == GlitchVpnCoreFfiEventCode.engineDisconnected) {
+        _stopReportOwed = false;
+        _endReplacedStop();
       }
       return;
     }
@@ -2646,6 +2865,7 @@ class GlitchVpnCore {
         break;
 
       case GlitchVpnCoreFfiEventCode.engineDisconnecting:
+        _stopReportOwed = false;
         if (curr != VpnStatus.error) {
           if (curr != VpnStatus.disconnecting) _noteStopPending();
           VpnStatusChannel.instance.emit(VpnStatus.disconnecting);
@@ -2653,6 +2873,10 @@ class GlitchVpnCore {
         break;
 
       case GlitchVpnCoreFfiEventCode.engineDisconnected:
+        if (_stopReportOwed) {
+          _stopReportOwed = false;
+          break;
+        }
         // Keep ERROR status while tearing down the session.
         _clearStopPending();
         if (VpnStatusChannel.instance.value.status == VpnStatus.error) {
@@ -2676,7 +2900,9 @@ class GlitchVpnCore {
 
       case GlitchVpnCoreFfiEventCode.serviceGone:
         _goneServices++;
-        if (curr == VpnStatus.disconnecting && _sessionInService) {
+        if (_replacedStop != null && _sessionInService) {
+          _endReplacedStop();
+        } else if (curr == VpnStatus.disconnecting && _sessionInService) {
           // Outside the lock, as a connect may hold it waiting for this end.
           await _finalizeStuckStop();
         } else {
@@ -2685,6 +2911,7 @@ class GlitchVpnCore {
         break;
 
       case GlitchVpnCoreFfiEventCode.engineError:
+        if (_stopReportOwed && !await _sessionFailed()) break;
         _clearStopPending();
         VpnStatusChannel.instance.emit(VpnStatus.error, reason: reason);
         await _stopSessionSilently();
@@ -2871,6 +3098,10 @@ class GlitchVpnCore {
       keepWithinSeconds: keepWithinSeconds,
       keepTrial: keepTrial,
     );
+    return _askTrafficBlock(request);
+  }
+
+  static Future<TrafficBlockResult> _askTrafficBlock(String request) async {
     final int code;
     try {
       code = await (debugSetTrafficBlock ?? GlitchVpnCoreFfi.setTrafficBlock)(
@@ -2910,7 +3141,7 @@ class GlitchVpnCore {
   @visibleForTesting
   static bool Function()? debugTrafficBlockPlatform;
 
-  /// When set, [setTrafficBlock] returns its code instead of calling the core.
+  /// When set, answers every `SetTrafficBlock` request instead of the core.
   @visibleForTesting
   static Future<int> Function(String requestJson)? debugSetTrafficBlock;
 

@@ -65,8 +65,15 @@ internal class SystemStartSession {
 
     fun connectEnded() = synchronized(lock) { connecting = false }
 
-    fun allowsConnect(kind: SessionKind): Boolean = synchronized(lock) {
-        kind == SessionKind.Tunnel || active != SystemStarts.REASON_ALWAYS_ON
+    /**
+     * Whether a session of [kind] may start: always-on takes a tunnel only.
+     * [alwaysOn] is Android's own answer, null with no tunnel up and below
+     * Android 10. The start's reason then stands in, except over a [held]
+     * proxy, which Android or that reason has let start.
+     */
+    fun allowsConnect(kind: SessionKind, held: SessionKind?, alwaysOn: Boolean?): Boolean = synchronized(lock) {
+        kind == SessionKind.Tunnel ||
+            !(alwaysOn ?: (held != SessionKind.Proxy && active == SystemStarts.REASON_ALWAYS_ON))
     }
 
     /** [declined] is the attempt the decline names. */

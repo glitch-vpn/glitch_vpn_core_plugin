@@ -228,7 +228,7 @@ internal class SystemStartSessionTest {
                 val session = SystemStartSession()
                 assertEquals(SystemStartArrival.Begin, session.onStart(reason, held.held))
                 assertEquals(reason, session.readReason())
-                assertEquals(true, session.allowsConnect(kind))
+                assertEquals(true, session.allowsConnect(kind, held = null, alwaysOn = null))
                 session.connectBegan()
                 held.hold(kind)
                 assertEquals(SystemStartDecline.KeepConnect, session.onDecline(held.held))
@@ -245,10 +245,33 @@ internal class SystemStartSessionTest {
         val session = SystemStartSession()
         assertEquals(SystemStartArrival.Begin, session.onStart(SystemStarts.REASON_ALWAYS_ON, false))
         assertEquals(SystemStarts.REASON_ALWAYS_ON, session.readReason())
-        assertEquals(true, session.allowsConnect(SessionKind.Tunnel))
-        assertEquals(false, session.allowsConnect(SessionKind.Proxy))
+        assertEquals(true, session.allowsConnect(SessionKind.Tunnel, held = null, alwaysOn = null))
+        assertEquals(false, session.allowsConnect(SessionKind.Proxy, held = null, alwaysOn = null))
         assertEquals(SystemStartDecline.Stop, session.onDecline(false))
-        assertEquals(true, session.allowsConnect(SessionKind.Proxy))
+        assertEquals(true, session.allowsConnect(SessionKind.Proxy, held = null, alwaysOn = null))
+    }
+
+    @Test
+    fun aProxyTakesAnAlwaysOnTunnelsPlaceWhenAndroidSaysItIsOff() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_ALWAYS_ON, false)
+        session.readReason()
+        session.connectBegan()
+        val tunnel = SessionKind.Tunnel
+        assertEquals(true, session.allowsConnect(SessionKind.Proxy, tunnel, alwaysOn = false))
+        assertEquals(false, session.allowsConnect(SessionKind.Proxy, tunnel, alwaysOn = true))
+        // Below Android 10 there is no answer.
+        assertEquals(false, session.allowsConnect(SessionKind.Proxy, tunnel, alwaysOn = null))
+        // The proxy let in has no tunnel for Android to answer about.
+        assertEquals(true, session.allowsConnect(SessionKind.Proxy, SessionKind.Proxy, alwaysOn = null))
+        assertEquals(true, session.allowsConnect(tunnel, tunnel, alwaysOn = true))
+    }
+
+    @Test
+    fun alwaysOnSwitchedOnAfterAnAppsOwnStartKeepsTheTunnel() {
+        val session = SystemStartSession()
+        assertEquals(false, session.allowsConnect(SessionKind.Proxy, SessionKind.Tunnel, alwaysOn = true))
+        assertEquals(true, session.allowsConnect(SessionKind.Proxy, SessionKind.Tunnel, alwaysOn = false))
     }
 
     @Test
@@ -257,10 +280,10 @@ internal class SystemStartSessionTest {
         session.onStart(SystemStarts.REASON_BOOT, false)
         session.readReason()
         assertEquals(SystemStartArrival.Raised, session.onStart(SystemStarts.REASON_ALWAYS_ON, false))
-        assertEquals(false, session.allowsConnect(SessionKind.Proxy))
+        assertEquals(false, session.allowsConnect(SessionKind.Proxy, held = null, alwaysOn = null))
         assertEquals(SystemStartDecline.RunAgain, session.onDecline(false))
         assertEquals(SystemStarts.REASON_ALWAYS_ON, session.readReason())
-        assertEquals(true, session.allowsConnect(SessionKind.Tunnel))
+        assertEquals(true, session.allowsConnect(SessionKind.Tunnel, held = null, alwaysOn = null))
     }
 
     @Test

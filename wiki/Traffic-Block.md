@@ -51,6 +51,20 @@ example against an installed service.
 
 A code outside that list is `failed`.
 
+## Between two sessions
+
+`connect(replace: true)` over a tunnel of the Windows service has the service
+hold the traffic outside the tunnel until the new session is up, by the same
+rules and with the block on or off. `localNetworks` is the last 601's, or true
+before the first. The hold ends when the new session is up or its start fails,
+when the replace is given up, with the service's process, and after 30 seconds.
+Guests of the PC's hotspot and WSL reach nothing meanwhile. No event speaks of
+it, and 601 does not change.
+
+The replace goes on when the service cannot hold the traffic: an older core, a
+service that needs a restart, filters that were refused. A debug build, which
+runs the core in-process, and a replace of a proxy session ask for nothing.
+
 ## Event 601
 
 `onTrafficBlockChanged`, `trafficBlockListenable` and `trafficBlock` carry

@@ -34,4 +34,23 @@ internal class SessionGenerationTest {
         sessions.begin()
         assertFalse(sessions.isCurrent(first))
     }
+
+    @Test
+    fun anEndThatNamesAnEarlierSessionDoesNotEndTheOneThatReplacedIt() {
+        val sessions = SessionGeneration()
+        val replaced = sessions.begin()
+        val replacing = sessions.begin()
+        assertFalse(sessions.isEndedBy(replaced))
+        assertTrue(sessions.isEndedBy(replacing))
+        assertTrue(sessions.isEndedBy(null))
+    }
+
+    @Test
+    fun aServiceCreatedAgainGivesNoNumberOfThePreviousOne() {
+        val ended = SessionGeneration().begin()
+        val sessions = SessionGeneration()
+        assertFalse(sessions.isEndedBy(ended))
+        sessions.begin()
+        assertFalse(sessions.isEndedBy(ended))
+    }
 }

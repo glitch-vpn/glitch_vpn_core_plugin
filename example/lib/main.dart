@@ -545,6 +545,10 @@ class _CoreTestPageState extends State<CoreTestPage> {
       await _refreshCapabilities();
       return;
     }
+    await _connect();
+  }
+
+  Future<void> _connect({bool replace = false}) async {
     setState(() => _connectRefusal = null);
     try {
       final routing = VpnRouting(
@@ -609,6 +613,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
             ? null
             : _proxyPassCtrl.text.trim(),
         resolveExternalIp: _resolveExternalIp,
+        replace: replace,
       );
       if (Platform.isAndroid) {
         final prefs = await SharedPreferences.getInstance();
@@ -907,6 +912,15 @@ class _CoreTestPageState extends State<CoreTestPage> {
                   s == VpnStatus.connected ? Icons.stop : Icons.play_arrow,
                 ),
                 label: Text(_buttonText(s)),
+              ),
+              const SizedBox(height: 12),
+              // Puts a session with the settings above in the running one's place.
+              OutlinedButton.icon(
+                onPressed: s == VpnStatus.connected || s == VpnStatus.connecting
+                    ? () => _connect(replace: true)
+                    : null,
+                icon: const Icon(Icons.swap_horiz),
+                label: Text('Switch (${_engine.name})'),
               ),
               const SizedBox(height: 12),
               _inspectorCard(),

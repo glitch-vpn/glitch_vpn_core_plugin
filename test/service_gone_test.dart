@@ -137,6 +137,8 @@ void main() {
           dnsConfig,
         }) => service.start(engine);
     GlitchVpnCore.debugAskRunningEngine = (_) => service.ask();
+    // A core with no hold between sessions.
+    GlitchVpnCore.debugSetTrafficBlock = (_) async => 2;
     GlitchVpnCore.debugApplySetting = (setting, value) =>
         service.steps.add('${setting.name}=$value');
     GlitchVpnCore.debugNow = tester.binding.clock.now;
@@ -153,6 +155,7 @@ void main() {
       GlitchVpnCore.debugSetTun2SocksConfig = null;
       GlitchVpnCore.debugEngineStart = null;
       GlitchVpnCore.debugAskRunningEngine = null;
+      GlitchVpnCore.debugSetTrafficBlock = null;
       GlitchVpnCore.debugApplySetting = null;
       GlitchVpnCore.debugResetCapabilitiesCache();
       GlitchVpnCore.debugResetInitialization();
@@ -188,12 +191,14 @@ void main() {
     bool allowElevation = true,
     VpnEngine engine = VpnEngine.mihomo,
     int? proxyPort,
+    bool replace = false,
   }) => core.connect(
     engine: engine,
     config: 'fixture',
     notification: _notification,
     allowElevation: allowElevation,
     proxyPort: proxyPort,
+    replace: replace,
   );
 
   Future<void> connected(WidgetTester tester, {int? proxyPort}) async {
@@ -308,6 +313,55 @@ void main() {
         expect(status.value.status, VpnStatus.connected);
       });
     }
+  });
+
+  group('a session that replaces another', () {
+    late Future<Object> next;
+
+    Future<void> replace(WidgetTester tester) async {
+      useWindows(tester);
+      await connected(tester);
+      final seen = <VpnStatus>[];
+      final watching = status.stream.listen((s) => seen.add(s.status));
+      addTearDown(() {
+        unawaited(watching.cancel());
+        expect(seen.take(2), [VpnStatus.connecting, VpnStatus.connected]);
+      });
+      next = outcomeOf(connect(engine: VpnEngine.xray, replace: true));
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(service.stops, ['mihomo']);
+      expect(service.starts, ['mihomo']);
+    }
+
+    Future<void> comesUp(WidgetTester tester) async {
+      expect(
+        await settle(tester, next, limit: const Duration(seconds: 2)),
+        'done',
+      );
+      expect(service.starts, ['mihomo', 'xray']);
+      await event(501);
+    }
+
+    testWidgets('starts once the old engine has stopped', (tester) async {
+      await replace(tester);
+      service.engine = '';
+      await event(504);
+      await comesUp(tester);
+    });
+
+    testWidgets('does not wait for a process that is gone', (tester) async {
+      await replace(tester);
+      service.restart();
+      unawaited(event(509));
+      await comesUp(tester);
+    });
+
+    testWidgets('does not wait for a report nobody heard', (tester) async {
+      await replace(tester);
+      service.engine = '';
+      unawaited(event(508));
+      await comesUp(tester);
+    });
   });
 
   group('a service attached again', () {

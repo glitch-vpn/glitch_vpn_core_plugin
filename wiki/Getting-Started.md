@@ -70,7 +70,8 @@ which server won.
 
 `connect()` throws a `PlatformException` when the start is refused, and its
 `code` says why; the method lists them all. `BUSY` leaves the session in
-progress and its status alone. Every other refusal also sets `onStatusChanged`
+progress and its status alone, and `REPLACE_CANCELLED` is a disconnect
+([Replacing a session](#replacing-a-session)). Every other refusal also sets `onStatusChanged`
 to error: for the plugin's own checks (`ENGINE_NOT_IN_BUILD`,
 `UNSUPPORTED_STRATEGY`, `ELEVATION_REQUIRED`, `SERVICE_NOT_RUNNING`, ...) the
 status reason is the exception's message. For Android's codes
@@ -82,6 +83,54 @@ the consent activity finishing cancelled within 500 ms, which is another
 app set as always-on VPN. A later cancel stays `DENIED`. A start
 the core accepts can still fail afterwards — a bad link, missing geo files,
 a failed handshake — and that failure arrives on `onStatusChanged` only.
+
+### Replacing a session
+
+```dart
+await core.connect(engine: engine, config: otherLink, notification: texts, replace: true);
+```
+
+`replace: true` puts a session in the place of the running one: another server,
+another engine, other routing, a tunnel instead of a proxy or a proxy instead of
+a tunnel. Everything else about the call is `connect`. The status goes
+`connected` → `connecting` → `connected` on every platform, never through
+`disconnected`, and the previous session's server, exit IP and stats are cleared
+as it starts. With no session running it is a plain connect. Without `replace`,
+a `connect()` over a running session throws `BUSY`.
+
+The order, all of it under the lock that serialises connects and disconnects:
+
+1. The status goes to `connecting`. On Android the service's phase does too; its
+   foreground, notification, wake lock and interface stay.
+2. On Windows, over a tunnel the service runs, the service is asked to hold the
+   traffic outside the tunnel ([Traffic block](Traffic-Block#between-two-sessions)).
+   The old engine stops and its stop is awaited, for 15 seconds at most. It
+   closes its own copy of the TUN descriptor. The service's descriptor stays
+   open with nobody reading it, so what enters the tunnel waits or is dropped.
+3. Android establishes the new interface over the held one, and only then closes
+   the old descriptor. For a proxy there is no new interface, and the old
+   descriptor stays open.
+4. The new engine starts. The core's events from step 1 to here are the old
+   session's and are dropped. When the old engine has not ended in step 2, they
+   are dropped until the new engine's first event, and an error after that ends
+   the new session only if the core then runs no engine.
+5. The new engine runs and the status goes to `connected`. If it is a proxy that
+   took a tunnel's place, the service closes the tunnel's descriptor as soon as
+   it sees the engine run.
+
+Only the Android service closes a descriptor: in step 3, in step 5, and at the
+end of the session that holds it. Such an end is a disconnect, an engine's
+failure, a replace that failed, the notification's Disconnect or a revoke left
+unanswered, or 30 seconds after step 1 with no new session. An end carries the
+number of its session, and the service ignores one that names an earlier
+session.
+
+A replace that fails at any step ends as a connect that fails: the status says
+`error`, once, and nothing is left running. That includes a refusal of the
+plugin's own checks. `disconnect()` during a replace
+ends both sessions. Until step 4 the new engine is not started and `connect()`
+throws `REPLACE_CANCELLED` with the status `disconnected`; later, the new
+session is stopped like any other.
 
 `initialize()` does no network I/O and no work you have to sequence around. It
 also restores state: called over a session that is still up — after a hot
@@ -247,7 +296,10 @@ otherwise in a fresh one with none of the UI's state, so it calls
 `configure()` itself. A handler can start a proxy on boot, update or restart.
 If an always-on request arrives with proxy selected, the handler can return
 without connecting to decline. Attempting a proxy for that request throws
-`ALWAYS_ON_REQUIRES_VPN`. With no handler or session, the service stops.
+`ALWAYS_ON_REQUIRES_VPN`, and so does replacing a tunnel with a proxy while
+Android keeps this app always on. Below Android 10 the app cannot ask that, and
+a tunnel an always-on request started counts as always on until it ends. With no
+handler or session, the service stops.
 
 Boot and package-replace stay off until the app enables them.
 `setStartWithSystem` turns both receivers on or off, and throws when it

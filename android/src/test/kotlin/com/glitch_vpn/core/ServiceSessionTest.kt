@@ -1,5 +1,7 @@
 package com.glitch_vpn.core
 
+import java.io.Closeable
+import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -29,6 +31,95 @@ internal class ServiceSessionTest {
             assertFalse(session.held)
             assertNull(session.kind)
         }
+    }
+
+    private class Interface : Closeable {
+        var closes = 0
+        override fun close() { closes += 1 }
+    }
+
+    @Test
+    fun aTunnelKeepsItsInterfaceUntilTheNextOneStands() {
+        val session = ServiceSession()
+        val first = Interface()
+        val second = Interface()
+        session.hold(SessionKind.Tunnel, first)
+        session.beginReplace()
+        assertTrue(session.replacing)
+        assertFalse(session.engineStarted())
+        assertEquals(0, first.closes)
+
+        session.hold(SessionKind.Tunnel, second)
+        assertFalse(session.replacing)
+        assertEquals(1, first.closes)
+        assertEquals(0, second.closes)
+        session.release()
+        assertEquals(1, first.closes)
+        assertEquals(1, second.closes)
+    }
+
+    @Test
+    fun aProxyLetsTheTunnelsInterfaceGoOnceItsEngineHasStarted() {
+        val session = ServiceSession()
+        val tunnel = Interface()
+        session.hold(SessionKind.Tunnel, tunnel)
+        session.beginReplace()
+        session.hold(SessionKind.Proxy)
+        assertTrue(session.hasInterface)
+        assertEquals(0, tunnel.closes)
+
+        assertTrue(session.engineStarted())
+        assertFalse(session.hasInterface)
+        assertEquals(1, tunnel.closes)
+        assertFalse(session.engineStarted())
+    }
+
+    @Test
+    fun aProxyThatDoesNotStartLetsTheTunnelsInterfaceGoAtItsEnd() {
+        val session = ServiceSession()
+        val tunnel = Interface()
+        session.hold(SessionKind.Tunnel, tunnel)
+        session.hold(SessionKind.Proxy)
+        session.hold(SessionKind.Proxy)
+        assertEquals(0, tunnel.closes)
+        session.release()
+        assertEquals(1, tunnel.closes)
+    }
+
+    @Test
+    fun aTunnelTakesOverTheInterfaceAProxyStillHeld() {
+        val session = ServiceSession()
+        val first = Interface()
+        val second = Interface()
+        session.hold(SessionKind.Tunnel, first)
+        session.hold(SessionKind.Proxy)
+        session.hold(SessionKind.Tunnel, second)
+        assertEquals(1, first.closes)
+        assertFalse(session.engineStarted())
+        assertEquals(0, second.closes)
+    }
+
+    @Test
+    fun aReplaceThatEndsWithNoNewSessionLetsTheInterfaceGo() {
+        val session = ServiceSession()
+        val tunnel = Interface()
+        session.hold(SessionKind.Tunnel, tunnel)
+        session.beginReplace()
+        session.release()
+        assertEquals(1, tunnel.closes)
+        assertFalse(session.held)
+        assertFalse(session.replacing)
+    }
+
+    @Test
+    fun aCloseThatFailsIsToldAndNotTriedAgain() {
+        val failures = mutableListOf<Throwable>()
+        val session = ServiceSession { failures += it }
+        session.hold(SessionKind.Tunnel, Closeable { throw IOException("x") })
+        session.release()
+        session.release()
+        assertEquals(1, failures.size)
+        assertFalse(session.held)
     }
 
     @Test
