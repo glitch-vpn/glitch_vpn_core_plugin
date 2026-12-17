@@ -2,6 +2,8 @@ package com.glitch_vpn.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
+import kotlin.test.assertNull
 
 internal class SystemStartSessionTest {
     @Test
@@ -259,5 +261,74 @@ internal class SystemStartSessionTest {
         assertEquals(SystemStartDecline.RunAgain, session.onDecline(false))
         assertEquals(SystemStarts.REASON_ALWAYS_ON, session.readReason())
         assertEquals(true, session.allowsConnect(SessionKind.Tunnel))
+    }
+
+    @Test
+    fun aCancelledStartIsNotCurrentAndItsHandlerReadsNothing() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        val attempt = checkNotNull(session.attempt)
+        assertEquals(true, session.isCurrent(attempt))
+        assertEquals(attempt, session.cancelPending(sessionHeld = false))
+        assertEquals(false, session.isCurrent(attempt))
+        assertNull(session.attempt)
+        assertNull(session.readReason(attempt))
+        assertNull(session.cancelPending(sessionHeld = false))
+    }
+
+    @Test
+    fun aDeclineOfAStartAlreadyCancelledLeavesNoIdleServiceUp() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        val cancelled = checkNotNull(session.attempt)
+        session.cancelPending(sessionHeld = false)
+        assertEquals(SystemStartDecline.StopIfIdle, session.onDecline(sessionHeld = false, cancelled))
+
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        val next = checkNotNull(session.attempt)
+        assertEquals(SystemStartDecline.StopIfIdle, session.onDecline(sessionHeld = false, cancelled))
+        assertEquals(SystemStartDecline.StopIfIdle, session.onDecline(sessionHeld = false, null))
+        assertEquals(true, session.isCurrent(next))
+    }
+
+    @Test
+    fun aHeldSessionIsStoppedByDisconnectNotCancelled() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        val attempt = checkNotNull(session.attempt)
+        assertNull(session.cancelPending(sessionHeld = true))
+        assertEquals(true, session.isCurrent(attempt))
+    }
+
+    @Test
+    fun aStartAskedAfterTheCancelGetsItsOwnAttempt() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        val cancelled = checkNotNull(session.attempt)
+        session.cancelPending(sessionHeld = false)
+        assertEquals(SystemStartArrival.Begin, session.onStart(SystemStarts.REASON_ALWAYS_ON, false))
+        val next = checkNotNull(session.attempt)
+        assertNotEquals(cancelled, next)
+        assertEquals(false, session.isCurrent(cancelled))
+        assertNull(session.readReason(cancelled))
+        assertEquals(SystemStarts.REASON_ALWAYS_ON, session.readReason(next))
+    }
+
+    @Test
+    fun aStartThatFinishedIsNoLongerCurrent() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        val attempt = checkNotNull(session.attempt)
+        session.finished()
+        assertEquals(false, session.isCurrent(attempt))
+    }
+
+    @Test
+    fun aRaisedReasonKeepsTheAttemptOfTheStartItRaised() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        val attempt = checkNotNull(session.attempt)
+        session.onStart(SystemStarts.REASON_ALWAYS_ON, false)
+        assertEquals(attempt, session.attempt)
     }
 }

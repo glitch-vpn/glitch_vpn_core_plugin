@@ -360,7 +360,7 @@ void main() {
         _steps.add('fallback');
       };
 
-      await glitchVpnCoreBackgroundDisconnect();
+      await glitchVpnCoreBackgroundDisconnect(const []);
 
       expect(_steps, ['handler', 'fallback', 'done']);
     },
@@ -370,7 +370,7 @@ void main() {
     sessionUp();
     storedHandles.add(handleOf(_orderedStop));
 
-    final entry = glitchVpnCoreBackgroundDisconnect();
+    final entry = glitchVpnCoreBackgroundDisconnect(const []);
     for (var turn = 0; turn < 50 && !_steps.contains('handler'); turn++) {
       await Future<void>.delayed(Duration.zero);
     }

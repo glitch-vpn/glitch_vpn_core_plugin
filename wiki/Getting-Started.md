@@ -32,6 +32,7 @@ const texts = VpnNotificationTexts(
   title: 'My VPN',
   channel: 'Connection status',
   connecting: 'Connecting…',
+  reconnecting: 'Reconnecting…',   // optional: shown while the link is down
   connected: 'Connected',
   disconnecting: 'Disconnecting…',
   disconnectAction: 'Disconnect',
@@ -164,7 +165,8 @@ the app's title, other texts and traffic units to
 `updateNotification` changes them or the line under the title mid-session. The
 counter shows this app's network traffic since the session started, including
 proxied and direct engine traffic, protocol overhead and app fetches.
-`onStatsChanged` counts the proxied traffic only.
+`onStatsChanged` counts the proxied traffic only. While the link is down the
+notification shows `reconnecting`, or `connecting` when the app gives none.
 Both engines follow network changes. A tunnel follows the network beneath the
 VPN and a proxy follows the app's default network. The app package is excluded
 from its own tunnel, so the engine resolves the exit IP.
@@ -175,6 +177,20 @@ reattach. `GlitchVpnCore.onNetworkBlocked` observes whether Android blocks the
 app's access to its default network, for example under another VPN's lockdown.
 It registers a callback only while listened to on Android 10 and later. Earlier
 versions and other platforms report false once per observation.
+
+Native code of the app, a quick settings tile or a launcher shortcut among
+them, reads the session's phase from any thread of the app's process with
+`GlitchVpnService.phase`: `Idle`, `Connecting`, `Connected`, `LinkLost` or
+`Disconnecting`. It starts `Connecting` with the service's start, and ends
+`Idle` when the service has stopped, whatever ended the session: the app, the
+notification, another VPN taking over, a proxy whose engine ended. A start Android refuses,
+or the app declines, ends `Idle` too. `LinkLost` is the core reporting the
+link down while the session is up. Each change, and the stop, is announced by
+an explicit broadcast inside the app's package, `com.glitch_vpn.core.SESSION_PHASE`,
+which is not exported and carries no extras: the receiver reads
+`GlitchVpnService.phase`. A running session is polled once a second while the
+screen is on and every 15 seconds while it is off, which also reads
+`LinkLost`; a screen turning on polls at once.
 
 `registerDisconnectPressedHandler` runs for the notification's Disconnect
 and when Android revokes a tunnel. A proxy stays up if another VPN starts.
@@ -217,6 +233,13 @@ Future<void> onSystemStart(VpnSystemStart start) async {
 
 await GlitchVpnCore.registerSystemStartHandler(onSystemStart);   // once, at startup
 ```
+
+A Disconnect while the handler is still preparing, from the notification or
+`disconnect()`, cancels that start. Nothing connects after it: the service
+leaves the foreground at once, and a `connect()` the handler makes later throws
+`SYSTEM_START_CANCELLED`, which is not a failure and leaves the status as it
+was. The registered disconnect handler still runs, and the plugin does not
+disconnect after it. A start asked after the cancel runs its handler as usual.
 
 `start` is `alwaysOn`, `restart`, `boot` or `update`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and

@@ -124,6 +124,12 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   system-start handler (`registerSystemStartHandler`) connects in a headless
   isolate, or the service stops. A TUN with no engine behind it is a
   black hole, worse under lockdown.
+- A system start has an attempt id the service hands to its handler. A
+  Disconnect while the handler is still preparing cancels the attempt: the
+  service stops, and the handler's later `connect()` throws
+  `SYSTEM_START_CANCELLED`. The session's phase (`GlitchVpnService.phase`) is
+  computed in one place, `sessionPhase`, and each change is broadcast to the
+  app's own package.
 - Unit tests never load the native library; anything end-to-end lives in the
   core repo's `internal/smoke`.
 

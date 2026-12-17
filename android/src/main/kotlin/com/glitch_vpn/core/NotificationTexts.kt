@@ -7,6 +7,7 @@ internal data class NotificationTexts(
     val title: String,
     val channel: String,
     val connecting: String,
+    val reconnecting: String,
     val connected: String,
     val disconnecting: String,
     val disconnectAction: String,
@@ -17,6 +18,7 @@ internal data class NotificationTexts(
         putString(KEY_TITLE, title)
         putString(KEY_CHANNEL, channel)
         putString(KEY_CONNECTING, connecting)
+        putString(KEY_RECONNECTING, reconnecting)
         putString(KEY_CONNECTED, connected)
         putString(KEY_DISCONNECTING, disconnecting)
         putString(KEY_DISCONNECT_ACTION, disconnectAction)
@@ -27,19 +29,22 @@ internal data class NotificationTexts(
         private const val KEY_TITLE = "title"
         private const val KEY_CHANNEL = "channel"
         private const val KEY_CONNECTING = "connecting"
+        private const val KEY_RECONNECTING = "reconnecting"
         private const val KEY_CONNECTED = "connected"
         private const val KEY_DISCONNECTING = "disconnecting"
         private const val KEY_DISCONNECT_ACTION = "disconnectAction"
         private val KEYS_BYTE_UNITS = listOf("bytes", "kilobytes", "megabytes", "gigabytes", "terabytes")
 
-        /** Null unless every text is present: a partial set is not shown. */
+        /** Null unless every required text is present. */
         fun fromMap(map: Map<*, *>?): NotificationTexts? {
             if (map == null) return null
             fun text(key: String) = map[key] as? String
+            val connecting = text(KEY_CONNECTING) ?: return null
             return NotificationTexts(
                 title = text(KEY_TITLE) ?: return null,
                 channel = text(KEY_CHANNEL) ?: return null,
-                connecting = text(KEY_CONNECTING) ?: return null,
+                connecting = connecting,
+                reconnecting = text(KEY_RECONNECTING)?.ifBlank { connecting } ?: connecting,
                 connected = text(KEY_CONNECTED) ?: return null,
                 disconnecting = text(KEY_DISCONNECTING) ?: return null,
                 disconnectAction = text(KEY_DISCONNECT_ACTION) ?: return null,

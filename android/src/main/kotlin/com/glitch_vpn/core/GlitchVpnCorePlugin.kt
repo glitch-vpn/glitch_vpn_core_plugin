@@ -67,19 +67,19 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
 
         /** Called from the service - forward to Dart on the UI thread. */
-        fun notifyDisconnectPressed(source: String) {
+        fun notifyDisconnectPressed(message: Any) {
             val ch = primaryChannel ?: return
             Handler(Looper.getMainLooper()).post {
                 Log.i(TAG, "notifyDisconnectPressed -> invokeMethod(onDisconnectPressed)")
-                ch.invokeMethod("onDisconnectPressed", source)
+                ch.invokeMethod("onDisconnectPressed", message)
             }
         }
 
         /** Hands a system start to the UI isolate; false when there is none. */
-        fun runSystemStartInUi(): Boolean {
+        fun runSystemStartInUi(attempt: Long): Boolean {
             if (!isUiAttached()) return false
             val ch = primaryChannel ?: return false
-            Handler(Looper.getMainLooper()).post { ch.invokeMethod("runSystemStart", null) }
+            Handler(Looper.getMainLooper()).post { ch.invokeMethod("runSystemStart", attempt) }
             return true
         }
 
@@ -195,7 +195,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 true
             } else if (requestCode == reqCode.get()) {
                 val open = connectConsent.take()
-                if (open != null) {
+                if (open != null && systemStartIsCurrent(open.tunnel.systemStartAttempt, open.result)) {
                     val answer = finishConsent(connectConsentAt, resultCode)
                     if (answer == ConsentClose.GRANTED) {
                         launchService(open.tunnel, open.result)
@@ -263,6 +263,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     splitType = call.argument<String>("splitType"),
                     splitApps = call.argument<List<String>>("splitApps")?.toTypedArray(),
                     texts = texts,
+                    systemStartAttempt = call.argument<Number>(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT)?.toLong(),
                 )
                 startVpnService(tunnel, result)
             }
@@ -277,6 +278,9 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         val intent = Intent(ctx, GlitchVpnService::class.java).apply {
                             action = GlitchVpnService.ACTION_START_PROXY
                             putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, texts.toBundle())
+                            call.argument<Number>(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT)?.toLong()?.let {
+                                putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, it)
+                            }
                         }
                         launchSession(ctx, intent, SessionKind.Proxy, result)
                     }
@@ -335,17 +339,40 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
             "systemStart" -> {
                 val ctx = appContext ?: run { result.success(null); return }
+                val attempt = (call.arguments as? Number)?.toLong()
                 result.success(hashMapOf(
                     "handle" to PluginPrefs.systemStartHandle(ctx),
-                    "reason" to GlitchVpnService.readSystemStartReason(),
+                    "reason" to attempt?.let(GlitchVpnService::readSystemStartReason),
                 ))
             }
 
             "declineSystemStart" -> {
-                if (GlitchVpnService.inForeground) {
-                    sendServiceAction(GlitchVpnService.ACTION_SYSTEM_START_DECLINED)
+                val attempt = (call.arguments as? Number)?.toLong()
+                if (attempt != null && GlitchVpnService.isSystemStartCurrent(attempt)) {
+                    sendServiceAction(GlitchVpnService.ACTION_SYSTEM_START_DECLINED) {
+                        putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, attempt)
+                    }
                 }
                 result.success(true)
+            }
+
+            "checkSystemStart" -> {
+                if (systemStartIsCurrent((call.arguments as? Number)?.toLong(), result)) result.success(null)
+            }
+
+            "cancelSystemStart" -> {
+                val attempt = (call.arguments as? Number)?.toLong()
+                result.success(
+                    attempt != null && !GlitchVpnService.isSystemStartCurrent(attempt) ||
+                        GlitchVpnService.cancelPendingSystemStart(),
+                )
+            }
+
+            "systemStartDone", "cancelledSystemStartDisconnectDone" -> {
+                (call.arguments as? Number)?.toLong()?.let {
+                    GlitchVpnService.onCancelledSystemStartDone(it, messenger, call.method != "systemStartDone")
+                }
+                result.success(null)
             }
 
             "alwaysOn" -> {
@@ -579,6 +606,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         val ctx = appContext ?: run {
             result?.error("NO_CONTEXT", "Application context missing", null); return
         }
+        if (!systemStartIsCurrent(tunnel.systemStartAttempt, result)) return
 
         if (!ensureNotificationPermission(result)) {
             pendingTunnel = tunnel
@@ -621,11 +649,14 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             if (!tunnel.splitType.isNullOrBlank()) putExtra(GlitchVpnService.EXTRA_SPLIT_TYPE, tunnel.splitType)
             if (tunnel.splitApps != null) putExtra(GlitchVpnService.EXTRA_SPLIT_APPS, tunnel.splitApps)
             putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, tunnel.texts.toBundle())
+            tunnel.systemStartAttempt?.let { putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, it) }
         }
         launchSession(ctx, svc, SessionKind.Tunnel, result)
     }
 
     private fun launchSession(ctx: Context, svc: Intent, kind: SessionKind, result: Result?) {
+        val attempt = svc.getLongExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, 0L)
+        if (!systemStartIsCurrent(attempt.takeIf { it != 0L }, result)) return
         val receiver = object : android.os.ResultReceiver(Handler(Looper.getMainLooper())) {
             override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
                 when (resultCode) {
@@ -662,9 +693,18 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
     }
 
-    private fun sendServiceAction(action: String) {
+    private fun systemStartIsCurrent(attempt: Long?, result: Result?): Boolean {
+        if (attempt == null || GlitchVpnService.isSystemStartCurrent(attempt)) return true
+        result?.error(SYSTEM_START_CANCELLED, "Android system start was cancelled", null)
+        return false
+    }
+
+    private fun sendServiceAction(action: String, extras: Intent.() -> Unit = {}) {
         val ctx = appContext ?: return
-        ctx.startService(Intent(ctx, GlitchVpnService::class.java).apply { this.action = action })
+        ctx.startService(Intent(ctx, GlitchVpnService::class.java).apply {
+            this.action = action
+            extras()
+        })
     }
 
     private fun requestFinalizeFromService() = sendServiceAction(GlitchVpnService.ACTION_FINALIZE)
@@ -699,4 +739,5 @@ private class TunnelRequest(
     val splitType: String?,
     val splitApps: Array<String>?,
     val texts: NotificationTexts,
+    val systemStartAttempt: Long?,
 )

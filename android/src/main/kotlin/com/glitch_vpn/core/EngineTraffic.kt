@@ -1,13 +1,25 @@
 package com.glitch_vpn.core
 
+internal enum class EngineLink { Up, Down }
+
+internal data class EngineTraffic(val rx: Long, val tx: Long, val link: EngineLink?)
+
 /**
- * The core's traffic answer, "rx,tx" in bytes, as (rx, tx); null for the empty
- * answer while no engine runs, and for anything malformed.
+ * The core's `glitchEngineTraffic` answer: "rx,tx,link" with the byte counts and
+ * the engine's link state, `up` or `down`, empty while the core does not know it.
+ * An older core answers "rx,tx". The empty answer while no engine runs, and
+ * anything malformed, is null.
  */
-internal fun parseEngineTraffic(raw: String): Pair<Long, Long>? {
+internal fun parseEngineTraffic(raw: String): EngineTraffic? {
     val parts = raw.split(",")
-    if (parts.size != 2) return null
+    if (parts.size !in 2..3) return null
     val rx = parts[0].trim().toLongOrNull() ?: return null
     val tx = parts[1].trim().toLongOrNull() ?: return null
-    return rx to tx
+    val link = when (parts.getOrNull(2)) {
+        "up" -> EngineLink.Up
+        "down" -> EngineLink.Down
+        null, "" -> null
+        else -> return null
+    }
+    return EngineTraffic(rx, tx, link)
 }

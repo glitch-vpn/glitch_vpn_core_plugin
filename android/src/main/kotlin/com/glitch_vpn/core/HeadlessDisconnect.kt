@@ -1,5 +1,15 @@
 package com.glitch_vpn.core
 
+/** The isolate whose disconnect handler hears a Disconnect. */
+internal enum class DisconnectListener { Interface, SystemStart, Headless }
+
+/** With neither the interface nor the isolate of a system start up, the stored handler gets one of its own. */
+internal fun disconnectListener(uiAttached: Boolean, systemStartEngine: Boolean): DisconnectListener = when {
+    uiAttached -> DisconnectListener.Interface
+    systemStartEngine -> DisconnectListener.SystemStart
+    else -> DisconnectListener.Headless
+}
+
 /**
  * One headless disconnect request at a time.
  *

@@ -1,5 +1,9 @@
 package com.glitch_vpn.core
 
+import java.util.concurrent.atomic.AtomicLong
+
+internal const val SYSTEM_START_CANCELLED = "SYSTEM_START_CANCELLED"
+
 /**
  * One system start before a session is held, and a later start that arrives
  * during it.
@@ -11,8 +15,13 @@ package com.glitch_vpn.core
  * [connectBegan], a decline leaves that connect running.
  */
 internal class SystemStartSession {
+    companion object {
+        private val nextAttempt = AtomicLong()
+    }
+
     private val lock = Any()
     private var active: String? = null
+    private var activeAttempt: Long? = null
     private var generation = 0
     private var readGeneration = 0
     private var connecting = false
@@ -22,6 +31,7 @@ internal class SystemStartSession {
         val current = active
         if (current == null) {
             active = incoming
+            activeAttempt = nextAttempt.incrementAndGet()
             generation = 1
             readGeneration = 0
             return@synchronized SystemStartArrival.Begin
@@ -34,9 +44,21 @@ internal class SystemStartSession {
         SystemStartArrival.Absorbed
     }
 
-    fun readReason(): String? = synchronized(lock) {
+    val attempt: Long? get() = synchronized(lock) { activeAttempt }
+
+    fun isCurrent(attempt: Long): Boolean = synchronized(lock) { activeAttempt == attempt }
+
+    fun readReason(attempt: Long? = null): String? = synchronized(lock) {
+        if (attempt != null && attempt != activeAttempt) return@synchronized null
         readGeneration = generation
         active
+    }
+
+    fun cancelPending(sessionHeld: Boolean): Long? = synchronized(lock) {
+        if (sessionHeld) return@synchronized null
+        val cancelled = activeAttempt ?: return@synchronized null
+        clear()
+        cancelled
     }
 
     fun connectBegan() = synchronized(lock) { connecting = true }
@@ -47,7 +69,9 @@ internal class SystemStartSession {
         kind == SessionKind.Tunnel || active != SystemStarts.REASON_ALWAYS_ON
     }
 
-    fun onDecline(sessionHeld: Boolean): SystemStartDecline = synchronized(lock) {
+    /** [declined] is the attempt the decline names. */
+    fun onDecline(sessionHeld: Boolean, declined: Long? = attempt): SystemStartDecline = synchronized(lock) {
+        if (declined == null || declined != activeAttempt) return@synchronized SystemStartDecline.StopIfIdle
         if (sessionHeld) return@synchronized SystemStartDecline.KeepConnect
         val raisedSinceRead = readGeneration != 0 && generation != readGeneration
         if (raisedSinceRead && !connecting) {
@@ -64,6 +88,7 @@ internal class SystemStartSession {
 
     private fun clear() {
         active = null
+        activeAttempt = null
         generation = 0
         readGeneration = 0
         connecting = false
@@ -77,4 +102,5 @@ internal class SystemStartSession {
 
 internal enum class SystemStartArrival { Begin, Raised, Absorbed, KeepSession }
 
-internal enum class SystemStartDecline { Stop, RunAgain, KeepConnect }
+/** [StopIfIdle] answers a decline of a start already over: it may have woken a service with nothing to do. */
+internal enum class SystemStartDecline { Stop, RunAgain, KeepConnect, StopIfIdle }

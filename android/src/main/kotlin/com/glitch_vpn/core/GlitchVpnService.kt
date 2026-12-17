@@ -5,8 +5,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -19,6 +21,7 @@ import android.os.IBinder
 import android.os.ParcelFileDescriptor
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
 import android.os.SystemClock
 import android.content.pm.PackageManager
@@ -42,6 +45,7 @@ class GlitchVpnService : VpnService() {
         const val ACTION_FINALIZE   = "com.glitch_vpn.core.ACTION_FINALIZE"
         const val ACTION_UPDATE     = "com.glitch_vpn.core.ACTION_UPDATE"
         const val ACTION_DISCONNECTING = "com.glitch_vpn.core.ACTION_DISCONNECTING"
+        const val ACTION_SESSION_PHASE = "com.glitch_vpn.core.SESSION_PHASE"
 
         const val EXTRA_ADDRESSES = "addresses"
         const val EXTRA_ROUTES    = "routes"
@@ -52,6 +56,7 @@ class GlitchVpnService : VpnService() {
         const val EXTRA_DNS       = "dnsAddress"
         const val EXTRA_SPLIT_TYPE = "splitType"
         const val EXTRA_SPLIT_APPS = "splitApps"
+        internal const val EXTRA_SYSTEM_START_ATTEMPT = "systemStartAttempt"
 
         const val EXTRA_RESULT_RECEIVER = "com.glitch_vpn.core.EXTRA_RESULT_RECEIVER"
         const val EXTRA_FD    = "com.glitch_vpn.core.EXTRA_FD"
@@ -63,9 +68,18 @@ class GlitchVpnService : VpnService() {
         private const val NOTIF_CHANNEL_ID = "glitch_vpn_core"
         private const val NOTIF_ID = 1
         private const val TAG = "GlitchVpnService"
+        private const val INTERACTIVE_POLL_MS = 1_000L
+        private const val SCREEN_OFF_POLL_MS = 15_000L
+
+        /**
+         * The session's phase, from any thread of the app's process. A change,
+         * and the service's stop, is announced by an [ACTION_SESSION_PHASE]
+         * broadcast to this package, which carries nothing: receivers read this.
+         */
+        @Volatile var phase: SessionPhase = SessionPhase.Idle
+            private set
 
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
-        @Volatile private var finalized: Boolean = false
         private val headlessDisconnect = HeadlessDisconnect()
         private val headlessHandler by lazy { Handler(Looper.getMainLooper()) }
         private val headlessEngines = HashMap<Int, FlutterEngine>()
@@ -76,6 +90,7 @@ class GlitchVpnService : VpnService() {
         // Runs the app's system-start handler and stays for the session it
         // starts: that isolate's Dart can disconnect the engine it started.
         @Volatile private var systemStartEngine: FlutterEngine? = null
+        private val cancelledSystemStartEngines = HashMap<Long, CancelledSystemStartEngine>()
         @Volatile private var wakeLock: android.os.PowerManager.WakeLock? = null
         @Volatile private var instance: GlitchVpnService? = null
 
@@ -85,11 +100,33 @@ class GlitchVpnService : VpnService() {
         private val coreCalls = CoreCallThread()
 
         /**
-         * The reason the handler should act on. Reading it is what a later
+         * The reason the handler of [attempt] should act on, null once that
+         * attempt is over. Reading it is what a later
          * decline compares, so a reason raised after this read is not the
          * one the handler answered.
          */
-        fun readSystemStartReason(): String? = instance?.currentSystemStartReason()
+        internal fun readSystemStartReason(attempt: Long): String? =
+            instance?.systemStarts?.readReason(attempt)
+
+        internal fun isSystemStartCurrent(attempt: Long): Boolean =
+            instance?.systemStarts?.isCurrent(attempt) == true
+
+        internal fun cancelPendingSystemStart(): Boolean = instance?.cancelSystemStart() == true
+
+        internal fun onCancelledSystemStartDone(attempt: Long, messenger: BinaryMessenger?, disconnect: Boolean) {
+            val retired = cancelledSystemStartEngines[attempt] ?: return
+            if (retired.engine.dartExecutor !== messenger) return
+            if (disconnect) retired.disconnectDone = true else retired.startDone = true
+            if (retired.startDone && retired.disconnectDone) {
+                headlessHandler.post { destroyCancelledSystemStartEngine(attempt) }
+            }
+        }
+
+        private fun destroyCancelledSystemStartEngine(attempt: Long) {
+            val retired = cancelledSystemStartEngines.remove(attempt) ?: return
+            headlessHandler.removeCallbacks(retired.timeout)
+            try { retired.engine.destroy() } catch (_: Throwable) {}
+        }
 
         /** The service is up and in the foreground, so a plain start reaches it from anywhere. */
         @Volatile var inForeground: Boolean = false
@@ -145,7 +182,14 @@ class GlitchVpnService : VpnService() {
         }
     }
 
-    // "rx,tx" from the Go core, or "" while no engine runs - answers after the
+    private class CancelledSystemStartEngine(
+        val engine: FlutterEngine,
+        val timeout: Runnable,
+        var disconnectDone: Boolean,
+        var startDone: Boolean = false,
+    )
+
+    // "rx,tx,link" from the Go core, or "" while no engine runs - answers after the
     // Dart isolate is gone. Its counts are the proxied traffic only. Only
     // coreCalls calls it.
     private external fun nativeEngineTraffic(): String
@@ -166,18 +210,18 @@ class GlitchVpnService : VpnService() {
 
     // Keepalive: periodic notification updates signal the OS the service is active,
     // discouraging aggressive OEM battery management from freezing the process.
-    private var keepAliveHandler: Handler? = null
     private var keepAliveRunnable: Runnable? = null
+    private var screenReceiver: BroadcastReceiver? = null
     private var connectedSinceMs: Long = 0L
     private var sessionStartedAtMs = 0L
 
-    private enum class Phase { CONNECTING, CONNECTED, DISCONNECTING }
-
-    private var phase = Phase.CONNECTING
+    private var connected = false
+    private var link: EngineLink? = null
     private var texts: NotificationTexts? = null
     private var countryLine: String = ""
     private var statsLine: String = ""
     @Volatile private var disconnecting: Boolean = false
+    private var finalized = false
 
     private val heldSession = ServiceSession()
     private var ownerPfd: ParcelFileDescriptor? = null
@@ -214,7 +258,7 @@ class GlitchVpnService : VpnService() {
             }
             ACTION_START      -> handleActionStart(intent, SessionKind.Tunnel)
             ACTION_START_PROXY -> handleActionStart(intent, SessionKind.Proxy)
-            ACTION_SYSTEM_START_DECLINED -> handleSystemStartDeclined()
+            ACTION_SYSTEM_START_DECLINED -> handleSystemStartDeclined(intent.systemStartAttempt())
             // Not one of the session actions. A null intent is a sticky
             // restart; boot and package-replace are the receivers; the rest
             // (always-on, android.net.VpnService) stays always-on.
@@ -222,7 +266,28 @@ class GlitchVpnService : VpnService() {
         }
     }
 
-    internal fun currentSystemStartReason(): String? = systemStarts.readReason()
+    private fun Intent?.systemStartAttempt(): Long? =
+        this?.getLongExtra(EXTRA_SYSTEM_START_ATTEMPT, 0L)?.takeIf { it != 0L }
+
+    private fun currentPhase(foreground: Boolean = inForeground): SessionPhase =
+        sessionPhase(foreground, heldSession.held, connected, disconnecting, link)
+
+    private fun publishPhase(stopped: Boolean = false) {
+        val next = currentPhase()
+        if (!stopped && phase == next) return
+        phase = next
+        sendBroadcast(Intent(ACTION_SESSION_PHASE).setPackage(packageName))
+    }
+
+    private fun resetConnectionState() {
+        disconnecting = false
+        finalized = false
+        connected = false
+        link = null
+        connectedSinceMs = 0L
+        countryLine = ""
+        statsLine = ""
+    }
 
     private fun acquireWakeLock() {
         if (wakeLock == null) {
@@ -267,19 +332,15 @@ class GlitchVpnService : VpnService() {
             SystemStartArrival.Begin -> Unit
         }
         val session = beginSession()
-        disconnecting = false
-        phase = Phase.CONNECTING
-        connectedSinceMs = 0L
-        countryLine = ""
-        statsLine = ""
+        val attempt = checkNotNull(systemStarts.attempt)
+        resetConnectionState()
         texts = texts ?: PluginPrefs.notificationTexts(this)
         try {
             startAsForeground()
         } catch (t: Throwable) {
             // A restart from the background may not go foreground (Android 12+).
             Log.w(TAG, "System start could not go foreground: ${t.message}")
-            systemStarts.finished()
-            stopSelf()
+            stopWithoutSession()
             return Service.START_NOT_STICKY
         }
 
@@ -289,7 +350,7 @@ class GlitchVpnService : VpnService() {
             return Service.START_NOT_STICKY
         }
         // A UI isolate already holds the core's events: the handler runs there.
-        if (!GlitchVpnCorePlugin.runSystemStartInUi()) startSystemStartEngine()
+        if (!GlitchVpnCorePlugin.runSystemStartInUi(attempt)) startSystemStartEngine(attempt)
         // A handler that neither connects nor returns must not hold the
         // service (and, under lockdown, the device's traffic) forever.
         armNoSessionStop(session)
@@ -305,8 +366,8 @@ class GlitchVpnService : VpnService() {
         }, 60_000)
     }
 
-    private fun handleSystemStartDeclined(): Int {
-        when (systemStarts.onDecline(heldSession.held)) {
+    private fun handleSystemStartDeclined(attempt: Long?): Int {
+        when (systemStarts.onDecline(heldSession.held, attempt)) {
             SystemStartDecline.KeepConnect ->
                 Log.i(TAG, "System start decline kept the connect")
             SystemStartDecline.RunAgain -> {
@@ -314,28 +375,29 @@ class GlitchVpnService : VpnService() {
                 // The stop armed for the first start would cut this run short, or
                 // is already stale if a connect began a new session.
                 armNoSessionStop(beginSession())
-                rerunSystemStartHandler()
+                attempt?.let(::rerunSystemStartHandler)
             }
             SystemStartDecline.Stop -> {
                 Log.i(TAG, "System start declined by the app: stopping")
                 stopWithoutSession()
             }
+            SystemStartDecline.StopIfIdle -> stopIfIdle()
         }
         return Service.START_NOT_STICKY
     }
 
     // The in-flight handler reads the raised reason, or its decline runs it
     // again. A second engine would race that handler.
-    private fun rerunSystemStartHandler() {
-        if (GlitchVpnCorePlugin.runSystemStartInUi()) return
+    private fun rerunSystemStartHandler(attempt: Long) {
+        if (GlitchVpnCorePlugin.runSystemStartInUi(attempt)) return
         val engine = systemStartEngine
         if (engine == null) {
-            startSystemStartEngine()
+            startSystemStartEngine(attempt)
             return
         }
         mainHandler.post {
             try {
-                channelOf(engine).invokeMethod("runSystemStart", null)
+                channelOf(engine).invokeMethod("runSystemStart", attempt)
             } catch (t: Throwable) {
                 Log.w(TAG, "system start re-run failed: ${t.message}")
             }
@@ -353,18 +415,25 @@ class GlitchVpnService : VpnService() {
     private fun leaveForeground() {
         inForeground = false
         try { stopForeground(Service.STOP_FOREGROUND_REMOVE) } catch (_: Throwable) {}
+        publishPhase()
+    }
+
+    // A request that came too late can have woken the service for nothing.
+    private fun stopIfIdle() {
+        if (!inForeground && !heldSession.held) stopSelf()
     }
 
     private fun stopWithoutSession() {
         systemStarts.finished()
+        endSession()
         destroySystemStartEngine()
         leaveForeground()
         stopSelf()
     }
 
-    private fun startSystemStartEngine() {
+    private fun startSystemStartEngine(attempt: Long) {
         if (systemStartEngine != null) return
-        systemStartEngine = startHeadlessEngine("glitchVpnCoreSystemStart") ?: run {
+        systemStartEngine = startHeadlessEngine("glitchVpnCoreSystemStart", listOf(attempt.toString())) ?: run {
             stopWithoutSession()
             return
         }
@@ -376,6 +445,7 @@ class GlitchVpnService : VpnService() {
     // so a done signal during that entry already has somewhere to land.
     private fun startHeadlessEngine(
         entrypoint: String,
+        arguments: List<String>? = null,
         beforeEntry: ((FlutterEngine) -> Unit)? = null,
     ): FlutterEngine? {
         var engine: FlutterEngine? = null
@@ -392,7 +462,8 @@ class GlitchVpnService : VpnService() {
                     loader.findAppBundlePath(),
                     "package:glitch_vpn_core/glitch_vpn_core.dart",
                     entrypoint
-                )
+                ),
+                arguments,
             )
             engine
         } catch (t: Throwable) {
@@ -408,24 +479,16 @@ class GlitchVpnService : VpnService() {
         try { engine.destroy() } catch (_: Throwable) {}
     }
 
-    private fun startAsForeground(): Int {
+    private fun startAsForeground() {
         createNotificationChannel()
-        val n = buildNotification()
-        return when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
-                // Android 14+: SPECIAL_USE is required for VPN services
-                startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-                inForeground = true
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-            }
-            else -> {
-                // Android 10-13 and below: don't specify foregroundServiceType
-                // (SPECIAL_USE constant doesn't exist pre-API 34, and manifest only declares specialUse)
-                startForeground(NOTIF_ID, n)
-                inForeground = true
-                0
-            }
+        val n = buildNotification(currentPhase(foreground = true))
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else {
+            startForeground(NOTIF_ID, n)
         }
+        inForeground = true
+        publishPhase()
     }
 
     // Before the app has sent its texts, the app's own label stands in.
@@ -477,7 +540,8 @@ class GlitchVpnService : VpnService() {
     // Keeps the previous stats line when the read failed (JNI missing) or no
     // engine runs yet.
     private fun applyEngineTraffic(raw: String?) {
-        val (coreRx, coreTx) = raw?.let(::parseEngineTraffic) ?: return
+        val (coreRx, coreTx, engineLink) = raw?.let(::parseEngineTraffic) ?: return
+        link = engineLink
         // A running engine is connected even when the Dart side that would say
         // so is gone.
         markConnected()
@@ -487,9 +551,11 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun markConnected() {
-        if (phase != Phase.CONNECTING) return
-        phase = Phase.CONNECTED
-        connectedSinceMs = System.currentTimeMillis()
+        if (!connected) {
+            connected = true
+            connectedSinceMs = System.currentTimeMillis()
+        }
+        publishPhase()
     }
 
     // A clock reading needs no words, so it reads the same in every language.
@@ -505,13 +571,15 @@ class GlitchVpnService : VpnService() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(phase: SessionPhase = Companion.phase): Notification {
         val words = texts
         val lines = mutableListOf<String>()
         val contentText = when (phase) {
-            Phase.CONNECTING -> words?.connecting.orEmpty()
-            Phase.DISCONNECTING -> words?.disconnecting.orEmpty()
-            Phase.CONNECTED -> {
+            SessionPhase.Idle -> ""
+            SessionPhase.Connecting -> words?.connecting.orEmpty()
+            SessionPhase.LinkLost -> words?.reconnecting.orEmpty()
+            SessionPhase.Disconnecting -> words?.disconnecting.orEmpty()
+            SessionPhase.Connected -> {
                 if (countryLine.isNotBlank()) lines.add(countryLine)
                 if (statsLine.isNotBlank()) lines.add(statsLine)
                 if (connectedSinceMs > 0) {
@@ -522,7 +590,8 @@ class GlitchVpnService : VpnService() {
         }
         val bigText = lines.joinToString("\n")
         val disconnectAction = words?.disconnectAction.orEmpty()
-        val showDisconnectAction = phase != Phase.DISCONNECTING && disconnectAction.isNotBlank()
+        val showDisconnectAction =
+            phase != SessionPhase.Idle && phase != SessionPhase.Disconnecting && disconnectAction.isNotBlank()
 
         val disconnectIntent = Intent(this, GlitchVpnService::class.java).apply {
             action = ACTION_DISCONNECT
@@ -586,14 +655,14 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun startKeepAliveUpdates() {
-        val handler = Handler(Looper.getMainLooper())
-        keepAliveHandler = handler
+        val power = getSystemService(Context.POWER_SERVICE) as PowerManager
+        fun interval() = if (power.isInteractive) INTERACTIVE_POLL_MS else SCREEN_OFF_POLL_MS
         val runnable = object : Runnable {
             override fun run() {
                 val tick = this
-                val wasConnected = phase == Phase.CONNECTED
+                val wasConnected = connected
                 val reading = coreCalls.callIfIdle(::nativeEngineTraffic) { raw ->
-                    handler.post {
+                    mainHandler.post {
                         // Not the session: keep-alive ends at disconnecting,
                         // before the session does.
                         if (keepAliveRunnable !== tick) return@post
@@ -607,34 +676,59 @@ class GlitchVpnService : VpnService() {
                             return@post
                         }
                         applyEngineTraffic(raw)
-                        notifyKeepAlive()
+                        refreshNotification()
                     }
                 }
                 // The read still running from an earlier tick: the clock moves on.
-                if (!reading) notifyKeepAlive()
-                handler.postDelayed(this, 1_000L)
+                if (!reading) refreshNotification()
+                mainHandler.postDelayed(this, interval())
             }
         }
         keepAliveRunnable = runnable
-        handler.postDelayed(runnable, 1_000L)
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (keepAliveRunnable !== runnable) return
+                mainHandler.removeCallbacks(runnable)
+                if (intent.action == Intent.ACTION_SCREEN_ON) mainHandler.post(runnable)
+                else mainHandler.postDelayed(runnable, interval())
+            }
+        }
+        val screenChanges = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(receiver, screenChanges, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(receiver, screenChanges)
+        }
+        screenReceiver = receiver
+        mainHandler.postDelayed(runnable, interval())
     }
 
-    private fun notifyKeepAlive() {
+    private fun refreshNotification() {
         try {
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, buildNotification())
         } catch (t: Throwable) {
-            Log.w(TAG, "keepalive notification update failed: ${t.message}")
+            Log.w(TAG, "Notification update failed: ${t.message}")
         }
     }
 
     private fun stopKeepAliveUpdates() {
-        keepAliveRunnable?.let { keepAliveHandler?.removeCallbacks(it) }
-        keepAliveHandler = null
+        keepAliveRunnable?.let { mainHandler.removeCallbacks(it) }
         keepAliveRunnable = null
+        screenReceiver?.let(::unregisterReceiver)
+        screenReceiver = null
     }
 
     private fun handleActionStart(intent: Intent?, kind: SessionKind): Int {
+        val attempt = intent.systemStartAttempt()
+        if (attempt != null && !systemStarts.isCurrent(attempt)) {
+            sendStartError(intent, SYSTEM_START_CANCELLED, "Android system start was cancelled")
+            stopIfIdle()
+            return Service.START_NOT_STICKY
+        }
         if (!systemStarts.allowsConnect(kind)) {
             sendStartError(intent, "ALWAYS_ON_REQUIRES_VPN", "Android always-on requires a VPN tunnel")
             return Service.START_NOT_STICKY
@@ -642,11 +736,7 @@ class GlitchVpnService : VpnService() {
         acquireWakeLock()
         systemStarts.connectBegan()
         beginSession()
-        disconnecting = false
-        phase = Phase.CONNECTING
-        connectedSinceMs = 0L
-        countryLine = ""
-        statsLine = ""
+        resetConnectionState()
         NotificationTexts.fromBundle(intent?.getBundleExtra(EXTRA_NOTIFICATION_TEXTS))?.let {
             texts = it
             PluginPrefs.setNotificationTexts(this, it)
@@ -657,7 +747,7 @@ class GlitchVpnService : VpnService() {
             if (!e.foregroundStartNotAllowed()) throw e
             releaseHeldSession()
             sendStartError(intent, FOREGROUND_SERVICE_START_NOT_ALLOWED, "Android refused the foreground service start")
-            stopSelf()
+            stopWithoutSession()
             return Service.START_NOT_STICKY
         }
 
@@ -747,7 +837,7 @@ class GlitchVpnService : VpnService() {
             if (pfd == null) {
                 releaseHeldSession()
                 sendStartError(intent, "TUN_ERROR", "establish() returned null")
-                stopSelf()
+                stopWithoutSession()
                 Service.START_NOT_STICKY
             } else {
                 holdSession(intent, SessionKind.Tunnel, pfd)
@@ -755,7 +845,7 @@ class GlitchVpnService : VpnService() {
         } catch (t: Throwable) {
             releaseHeldSession()
             sendStartError(intent, "TUN_ERROR", "Failed to establish TUN: ${t.message}")
-            stopSelf()
+            stopWithoutSession()
             Service.START_NOT_STICKY
         }
     }
@@ -947,10 +1037,9 @@ class GlitchVpnService : VpnService() {
 
     private fun showDisconnecting() {
         disconnecting = true
-        phase = Phase.DISCONNECTING
         stopKeepAliveUpdates()
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification())
+        publishPhase()
+        if (inForeground) refreshNotification()
     }
 
     // Dart's own disconnect: the engine stop is already under way there.
@@ -995,6 +1084,35 @@ class GlitchVpnService : VpnService() {
         revokeWatches.cancelUnless(ended)
     }
 
+    private fun cancelSystemStart(source: String? = null): Boolean {
+        val attempt = systemStarts.cancelPending(heldSession.held) ?: return false
+        val engine = systemStartEngine
+        val listener = source?.let { disconnectListener(GlitchVpnCorePlugin.isUiAttached(), engine != null) }
+        if (engine != null) {
+            // Let the old handler receive its cancellation after the service stops.
+            systemStartEngine = null
+            val timeout = Runnable { destroyCancelledSystemStartEngine(attempt) }
+            cancelledSystemStartEngines[attempt] = CancelledSystemStartEngine(
+                engine, timeout, disconnectDone = listener != DisconnectListener.SystemStart,
+            )
+            headlessHandler.postDelayed(timeout, 60_000)
+        }
+        showDisconnecting()
+        stopWithoutSession()
+        if (source != null) {
+            val message = mapOf("source" to source, "cancelledSystemStart" to attempt)
+            when (listener) {
+                DisconnectListener.Interface -> GlitchVpnCorePlugin.notifyDisconnectPressed(message)
+                DisconnectListener.SystemStart ->
+                    engine?.let { channelOf(it).invokeMethod("onDisconnectPressed", message) }
+                // The start ran in an interface that has gone since.
+                DisconnectListener.Headless -> startHeadlessDisconnect(source, attempt)
+                null -> Unit
+            }
+        }
+        return true
+    }
+
     private fun requestCoreDisconnect(
         source: String,
         disconnectSource: String,
@@ -1008,6 +1126,11 @@ class GlitchVpnService : VpnService() {
         }
         cancelRevokeWatch()
         Log.i(TAG, "$source received: $disconnectSource")
+        if (cancelSystemStart(disconnectSource)) return Service.START_NOT_STICKY
+        if (!heldSession.held && !inForeground) {
+            stopSelf()
+            return Service.START_NOT_STICKY
+        }
         showDisconnecting()
         // Signal Dart/UI only - do not close the PFD here.
         GlitchVpnCorePlugin.notifyDisconnectPressed(disconnectSource)
@@ -1016,15 +1139,18 @@ class GlitchVpnService : VpnService() {
         // channel above already drove the disconnect. Do NOT start the headless
         // engine then - it's heavy, blocks the main thread, and causes an ANR.
         val sessionEngine = systemStartEngine
-        if (GlitchVpnCorePlugin.isUiAttached()) {
-            Log.i(TAG, "UI attached -> skipping headless disconnect to avoid ANR")
-        } else if (sessionEngine != null) {
+        when (disconnectListener(GlitchVpnCorePlugin.isUiAttached(), sessionEngine != null)) {
+            DisconnectListener.Interface ->
+                Log.i(TAG, "UI attached -> skipping headless disconnect to avoid ANR")
             // The isolate that connected is still listening: it disconnects.
-            Log.i(TAG, "UI detached -> system-start engine disconnects")
-            channelOf(sessionEngine).invokeMethod("onDisconnectPressed", disconnectSource)
-        } else {
-            Log.i(TAG, "UI detached -> starting headless disconnect")
-            startHeadlessDisconnect(disconnectSource)
+            DisconnectListener.SystemStart -> {
+                Log.i(TAG, "UI detached -> system-start engine disconnects")
+                sessionEngine?.let { channelOf(it).invokeMethod("onDisconnectPressed", disconnectSource) }
+            }
+            DisconnectListener.Headless -> {
+                Log.i(TAG, "UI detached -> starting headless disconnect")
+                startHeadlessDisconnect(disconnectSource)
+            }
         }
 
         finalizeIfStuck(source, safetyDelayMs)
@@ -1098,7 +1224,9 @@ class GlitchVpnService : VpnService() {
         revokeWatches.stop()
     }
 
-    private fun startHeadlessDisconnect(disconnectSource: String) {
+    // [cancelledSystemStart] is the start this Disconnect has ended: the handler
+    // is told, and there is no session to stop.
+    private fun startHeadlessDisconnect(disconnectSource: String, cancelledSystemStart: Long? = null) {
         val id = headlessDisconnect.begin()
         if (id == null) {
             Log.i(TAG, "Headless engine already running")
@@ -1109,7 +1237,10 @@ class GlitchVpnService : VpnService() {
         // point reports done, so the handler can finish after the core's
         // stop. A request that arrives while it is still up starts another;
         // each one is destroyed by its own done signal or this timer.
-        val engine = startHeadlessEngine("glitchVpnCoreBackgroundDisconnect") {
+        val engine = startHeadlessEngine(
+            "glitchVpnCoreBackgroundDisconnect",
+            cancelledSystemStart?.let { listOf(it.toString()) },
+        ) {
             holdHeadlessEngine(id, it)
         }
         if (engine == null) {
@@ -1138,7 +1269,8 @@ class GlitchVpnService : VpnService() {
     private fun handleActionUpdate(intent: Intent?): Int {
         // Ignore updates after disconnect - prevents race where a buffered stats update
         // re-creates the notification after ACTION_FINALIZE already cancelled it.
-        if (disconnecting || finalized) {
+        if (disconnecting || finalized || !heldSession.held) {
+            if (!inForeground) stopSelf()
             Log.i(TAG, "Ignoring ACTION_UPDATE: disconnecting=$disconnecting finalized=$finalized")
             return Service.START_NOT_STICKY
         }
@@ -1152,19 +1284,18 @@ class GlitchVpnService : VpnService() {
         intent?.getStringExtra(EXTRA_COUNTRY_LINE)?.let { countryLine = it }
         if (intent?.getBooleanExtra(EXTRA_CONNECTED, false) == true) markConnected()
 
-        val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        nm.notify(NOTIF_ID, buildNotification())
+        refreshNotification()
         return Service.START_STICKY
     }
 
     private fun handleActionFinalize(): Int {
         Log.i(TAG, "ACTION_FINALIZE received -> clearing state")
+        if (inForeground || heldSession.held) showDisconnecting()
         systemStarts.finished()
         endSession()
         stopFollowingDefaultNetwork()
         stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
         stuckDisconnectCallback = null
-        disconnecting = false
         stopKeepAliveUpdates()
         finalized = true
         
@@ -1190,8 +1321,9 @@ class GlitchVpnService : VpnService() {
         super.onDestroy()
         cancelRevokeWatch()
         stopFollowingDefaultNetwork()
-        if (instance == this) instance = null
-        inForeground = false
+        systemStarts.finished()
+        endSession()
+        stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
         destroySystemStartEngine()
         markHeadlessDisconnectFinished()
         stopKeepAliveUpdates()
@@ -1199,5 +1331,11 @@ class GlitchVpnService : VpnService() {
         Log.i(TAG, "onDestroy finalized=$finalized")
         closeOwnedTunnel()
         heldSession.release()
+        if (instance == this) {
+            instance = null
+            inForeground = false
+            disconnecting = false
+            publishPhase(stopped = true)
+        }
     }
 }

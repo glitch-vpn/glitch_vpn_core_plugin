@@ -83,6 +83,7 @@ const _notificationTexts = VpnNotificationTexts(
   title: 'Core Test',
   channel: 'Connection status',
   connecting: 'Connecting…',
+  reconnecting: 'Reconnecting…',
   connected: 'Connected',
   disconnecting: 'Disconnecting…',
   disconnectAction: 'Disconnect',
@@ -100,6 +101,7 @@ const _notificationTextsDe = VpnNotificationTexts(
   title: 'Core Test',
   channel: 'Verbindungsstatus',
   connecting: 'Verbinden…',
+  reconnecting: 'Neu verbinden…',
   connected: 'Verbunden',
   disconnecting: 'Trennen…',
   disconnectAction: 'Trennen',
@@ -276,6 +278,9 @@ class _CoreTestPageState extends State<CoreTestPage> {
 
   VpnAlwaysOn? _alwaysOn;
   VpnSessionKind? _sessionKind;
+  // What the app's native code reads from GlitchVpnService.phase.
+  static const _phaseChannel = MethodChannel('example/session_phase');
+  String? _sessionPhase;
   bool _startWithSystem = false;
   bool? _vpnPermissionGranted;
   String? _consentRequest;
@@ -355,6 +360,17 @@ class _CoreTestPageState extends State<CoreTestPage> {
       unawaited(_refreshSessionKind());
     });
 
+    if (Platform.isAndroid) {
+      _phaseChannel.setMethodCallHandler((call) async {
+        if (call.method == 'phaseChanged' && mounted) {
+          setState(() => _sessionPhase = call.arguments as String?);
+        }
+      });
+      try {
+        final phase = await _phaseChannel.invokeMethod<String>('phase');
+        if (mounted) setState(() => _sessionPhase = phase);
+      } catch (_) {}
+    }
     await _refreshSessionKind();
     await _refreshCapabilities();
   }
@@ -807,6 +823,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
 
   @override
   void dispose() {
+    if (Platform.isAndroid) _phaseChannel.setMethodCallHandler(null);
     _pingSubscription?.cancel().ignore();
     unawaited(_relay?.close());
     _relayUrlCtrl.dispose();
@@ -960,6 +977,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
             ),
           if (Platform.isAndroid) ...[
             Text('Android session: ${_sessionKind?.name ?? 'none'}'),
+            Text('Session phase (native): ${_sessionPhase ?? 'unknown'}'),
             StreamBuilder<bool>(
               stream: GlitchVpnCore.onNetworkBlocked,
               builder: (context, snapshot) => Text(

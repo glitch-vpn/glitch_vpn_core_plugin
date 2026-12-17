@@ -1,12 +1,22 @@
 package com.glitch_vpn.core
 
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 internal class HeadlessDisconnectTest {
+    @Test
+    fun theStoredHandlerRunsHeadlessOnceTheInterfaceHasGone() {
+        assertEquals(DisconnectListener.Headless, disconnectListener(uiAttached = false, systemStartEngine = false))
+        assertEquals(DisconnectListener.SystemStart, disconnectListener(uiAttached = false, systemStartEngine = true))
+        for (engine in listOf(true, false)) {
+            assertEquals(DisconnectListener.Interface, disconnectListener(uiAttached = true, engine))
+        }
+    }
+
     @Test
     fun aSecondDisconnectIsSkippedWhileTheFirstIsOpen() {
         val disconnect = HeadlessDisconnect()

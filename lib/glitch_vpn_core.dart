@@ -65,11 +65,12 @@ class GlitchVpnCoreConfig {
 /// [title] also names the session in VPN settings.
 /// [connected] stands as the line while no `countryLine` has
 /// been sent ([GlitchVpnCore.updateNotification]). [byteUnits] label the
-/// traffic counter.
+/// traffic counter. An omitted or blank [reconnecting] uses [connecting].
 class VpnNotificationTexts {
   final String title;
   final String channel;
   final String connecting;
+  final String? reconnecting;
   final String connected;
   final String disconnecting;
   final String disconnectAction;
@@ -79,6 +80,7 @@ class VpnNotificationTexts {
     required this.title,
     required this.channel,
     required this.connecting,
+    this.reconnecting,
     required this.connected,
     required this.disconnecting,
     required this.disconnectAction,
@@ -89,6 +91,7 @@ class VpnNotificationTexts {
     'title': title,
     'channel': channel,
     'connecting': connecting,
+    'reconnecting': ?reconnecting,
     'connected': connected,
     'disconnecting': disconnecting,
     'disconnectAction': disconnectAction,
@@ -998,15 +1001,31 @@ class GlitchVpnCore {
     }
   }
 
+  static final _systemStartAttemptKey = Object();
+  static int? get _systemStartAttempt =>
+      Zone.current[_systemStartAttemptKey] as int?;
+  static const _systemStartCancelled = 'SYSTEM_START_CANCELLED';
+
+  static Future<void> _checkSystemStart() async {
+    final attempt = _systemStartAttempt;
+    if (attempt != null) {
+      await _ch.invokeMethod<void>('checkSystemStart', attempt);
+    }
+  }
+
   // Runs the handler the app registered; a start it leaves without a running
   // engine is declined, so the service does not stay up on its own.
-  static Future<void> _runSystemStart() async {
+  static Future<void> _runSystemStart([int? attempt]) async {
     final initializeEngine = debugSystemStartInitialize ?? initialize;
     final engineRunning = debugSystemStartEngineRunning ?? isRunning;
     Map<Object?, Object?>? info;
     try {
-      info = await _ch.invokeMapMethod<Object?, Object?>('systemStart');
+      info = await _ch.invokeMapMethod<Object?, Object?>(
+        'systemStart',
+        attempt,
+      );
     } catch (_) {}
+    if (attempt != null && info?['reason'] == null) return;
     final handle = info?['handle'];
     final handler = handle is int
         ? PluginUtilities.getCallbackFromHandle(
@@ -1014,25 +1033,51 @@ class GlitchVpnCore {
           )
         : null;
     final start = _systemStartFromReason(info?['reason']);
+    var cancelled = false;
     if (handler is Future<void> Function(VpnSystemStart)) {
       try {
         await initializeEngine();
-        await handler(start);
+        await runZoned(
+          () => handler(start),
+          zoneValues: {_systemStartAttemptKey: attempt},
+        );
+      } on PlatformException catch (e) {
+        cancelled = e.code == _systemStartCancelled;
+        if (!cancelled) {
+          debugPrint(
+            'GlitchVpnCore: system-start handler failed: ${e.runtimeType}',
+          );
+        }
       } catch (e) {
         debugPrint(
           'GlitchVpnCore: system-start handler failed: ${e.runtimeType}',
         );
       }
     }
+    if (cancelled) return;
     var running = false;
     try {
       running = engineRunning();
     } catch (_) {}
     if (!running) {
       try {
-        await _ch.invokeMethod('declineSystemStart');
+        await _ch.invokeMethod('declineSystemStart', attempt);
       } catch (_) {}
     }
+  }
+
+  static Future<void> _runNativeSystemStart(int attempt) async {
+    try {
+      await _runSystemStart(attempt);
+    } finally {
+      await _reportSystemStartDone('systemStartDone', attempt);
+    }
+  }
+
+  static Future<void> _reportSystemStartDone(String method, int attempt) async {
+    try {
+      await _ch.invokeMethod<void>(method, attempt);
+    } catch (_) {}
   }
 
   /// Stand-ins for [initialize] and [isRunning] so the system-start path runs
@@ -1044,7 +1089,8 @@ class GlitchVpnCore {
   static bool Function()? debugSystemStartEngineRunning;
 
   @visibleForTesting
-  static Future<void> debugRunSystemStart() => _runSystemStart();
+  static Future<void> debugRunSystemStart([int? attempt]) =>
+      _runSystemStart(attempt);
 
   /// Notification Disconnect, and Android revoking a tunnel. [handler] is told
   /// which, as a [VpnDisconnectSource]. A revoke is delivered within two
@@ -1087,7 +1133,9 @@ class GlitchVpnCore {
   // The status channel starts at disconnected, and [disconnect] treats that
   // as already done. initialize() reads the live engine first, so a handler
   // that then disconnects actually stops it.
-  static Future<void> _runBackgroundDisconnect() async {
+  static Future<void> _runBackgroundDisconnect([
+    int? cancelledSystemStart,
+  ]) async {
     final initializeEngine = debugBackgroundDisconnectInitialize ?? initialize;
     try {
       await initializeEngine();
@@ -1095,6 +1143,7 @@ class GlitchVpnCore {
     await _finishDisconnect(
       await _storedDisconnectPressedHandler(),
       await _readDisconnectSource(),
+      cancelledSystemStart: cancelledSystemStart,
     );
   }
 
@@ -1103,12 +1152,14 @@ class GlitchVpnCore {
   // already in progress.
   static Future<void> _finishDisconnect(
     Future<void> Function(VpnDisconnectSource)? handler,
-    VpnDisconnectSource source,
-  ) async {
+    VpnDisconnectSource source, {
+    int? cancelledSystemStart,
+  }) async {
     if (handler != null) {
       try {
-        await handler(
-          source,
+        await runZoned(
+          () => handler(source),
+          zoneValues: {_systemStartAttemptKey: ?cancelledSystemStart},
         ).timeout(debugDisconnectHandlerLimit ?? _disconnectHandlerLimit);
       } on TimeoutException {
         debugPrint('GlitchVpnCore: disconnect handler timed out');
@@ -1118,7 +1169,7 @@ class GlitchVpnCore {
         );
       }
     }
-    if (_disconnectInProgress()) return;
+    if (cancelledSystemStart != null || _disconnectInProgress()) return;
     try {
       await (debugBackgroundDisconnect ?? instance.disconnect)();
     } catch (_) {}
@@ -1171,8 +1222,9 @@ class GlitchVpnCore {
   static Future<void> Function()? debugBackgroundDisconnect;
 
   @visibleForTesting
-  static Future<void> debugRunBackgroundDisconnect() =>
-      _runBackgroundDisconnect();
+  static Future<void> debugRunBackgroundDisconnect([
+    int? cancelledSystemStart,
+  ]) => _runBackgroundDisconnect(cancelledSystemStart);
 
   static Future<void> _reportHeadlessDisconnectDone() async {
     try {
@@ -1242,10 +1294,7 @@ class GlitchVpnCore {
       rethrow;
     }
 
-    if (!_handlerInstalled) {
-      _ch.setMethodCallHandler(_onNativeCall);
-      _handlerInstalled = true;
-    }
+    _installNativeHandler();
 
     _attachCoreEvents();
 
@@ -1265,6 +1314,12 @@ class GlitchVpnCore {
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
       }
     } catch (_) {}
+  }
+
+  static void _installNativeHandler() {
+    if (_handlerInstalled) return;
+    _ch.setMethodCallHandler(_onNativeCall);
+    _handlerInstalled = true;
   }
 
   @visibleForTesting
@@ -1511,29 +1566,33 @@ class GlitchVpnCore {
     );
   }
 
-  /// The TUN fd. A refusal leaves the status at error, not connecting, so the
-  /// next [connect] is not refused as busy; the platform's code passes through.
   static Future<int> _prepareTunnel(Map<String, Object?> args) async {
     final int? fd;
     try {
-      fd = await _ch.invokeMethod<int>('prepareTunnel', args);
-    } on PlatformException catch (e) {
-      VpnStatusChannel.instance.emit(
-        VpnStatus.error,
-        reason: 'prepareTunnel error: ${e.code}',
-      );
-      rethrow;
+      fd = await _ch.invokeMethod<int>('prepareTunnel', {
+        ...args,
+        'systemStartAttempt': ?_systemStartAttempt,
+      });
     } on Object catch (e) {
-      VpnStatusChannel.instance.emit(
-        VpnStatus.error,
-        reason: 'prepareTunnel error: ${e.runtimeType}',
-      );
+      _emitAndroidStartRefusal('prepareTunnel', e);
       rethrow;
     }
     if (fd == null || fd == -1) {
       throw _refuse('PREPARE_TUNNEL_FAILED', 'prepareTunnel failed');
     }
     return fd;
+  }
+
+  static void _emitAndroidStartRefusal(String method, Object error) {
+    final code = error is PlatformException ? error.code : error.runtimeType;
+    if (code == _systemStartCancelled) {
+      VpnStatusChannel.instance.emit(VpnStatus.disconnected);
+    } else {
+      VpnStatusChannel.instance.emit(
+        VpnStatus.error,
+        reason: '$method error: $code',
+      );
+    }
   }
 
   /// Finalizes the Android foreground service for either session kind.
@@ -1554,15 +1613,12 @@ class GlitchVpnCore {
     try {
       await _ch.invokeMethod<void>('startProxySession', {
         'notification': notification.toMap(),
+        'systemStartAttempt': ?_systemStartAttempt,
       });
     } on Object catch (e) {
       _activeProxyUser = '';
       _activeProxyPass = '';
-      final code = e is PlatformException ? e.code : e.runtimeType;
-      VpnStatusChannel.instance.emit(
-        VpnStatus.error,
-        reason: 'startProxySession error: $code',
-      );
+      _emitAndroidStartRefusal('startProxySession', e);
       rethrow;
     }
   }
@@ -1591,7 +1647,8 @@ class GlitchVpnCore {
   }
 
   /// Throws [PlatformException] when the start is refused, and every refusal
-  /// but `BUSY` also sets [onStatusChanged] to error. A start the core accepts
+  /// except `BUSY` and `SYSTEM_START_CANCELLED` sets [onStatusChanged] to error.
+  /// A start the core accepts
   /// and that fails afterwards (a bad link, missing geo files, a failed
   /// handshake) does not throw: it arrives on [onStatusChanged] only.
   ///
@@ -1620,6 +1677,8 @@ class GlitchVpnCore {
   ///   promote the foreground service.
   /// - `ALWAYS_ON_REQUIRES_VPN`: a proxy was requested for Android's
   ///   always-on VPN start.
+  /// - `SYSTEM_START_CANCELLED`: Disconnect cancelled the Android system
+  ///   start whose handler called `connect()`.
   /// - `XRAY_START_FAILED`, `MIHOMO_START_FAILED`: the
   ///   core refused the start; the status reason is its result code, or
   ///   `service stopped` when the Windows service went away during it.
@@ -1679,6 +1738,7 @@ class GlitchVpnCore {
     bool allowElevation = true,
   }) async {
     await _withTransitionLock(() async {
+      await _checkSystemStart();
       await awaitStopReported();
       final currentStatus = VpnStatusChannel.instance.value.status;
 
@@ -1836,6 +1896,7 @@ class GlitchVpnCore {
     VpnRouting? routing,
   }) async {
     await _withTransitionLock(() async {
+      await _checkSystemStart();
       await _connectXrayCore(
         config,
         notification: notification,
@@ -2436,11 +2497,21 @@ class GlitchVpnCore {
     VpnStatusChannel.instance.emit(VpnStatus.disconnected);
   }
 
-  /// Stops the session. While a stop is already in progress, a later call
+  /// Stops the session or cancels an Android system start that is still preparing.
+  /// While a stop is already in progress, a later call
   /// leaves that stop as it is. Once the stop has been pending for longer than
   /// [stopReportLimit], the call finalizes the service so Disconnecting can
   /// clear.
   Future<void> disconnect() async {
+    if (_isAndroid || _systemStartAttempt != null) {
+      try {
+        final cancelled = await _ch.invokeMethod<bool>(
+          'cancelSystemStart',
+          _systemStartAttempt,
+        );
+        if (cancelled == true) return;
+      } catch (_) {}
+    }
     await _withTransitionLock(() async {
       final status = VpnStatusChannel.instance.value.status;
       if (status == VpnStatus.disconnected) return;
@@ -2486,16 +2557,34 @@ class GlitchVpnCore {
         break;
       // A system start while this UI isolate holds the core's events.
       case 'runSystemStart':
-        unawaited(_runSystemStart());
+        final attempt = call.arguments;
+        if (attempt is int) unawaited(_runNativeSystemStart(attempt));
         break;
       case 'onDisconnectPressed':
         // This isolate may be the system start's, which never registered the
         // handler the UI stored. The stored handle is the same one the
         // headless entry runs.
-        final handler =
-            _onDisconnectPressedHandler ??
-            await _storedDisconnectPressedHandler();
-        await _finishDisconnect(handler, _disconnectSourceFrom(call.arguments));
+        final args = call.arguments;
+        final cancelled = args is Map
+            ? args['cancelledSystemStart'] as int?
+            : null;
+        try {
+          final handler =
+              _onDisconnectPressedHandler ??
+              await _storedDisconnectPressedHandler();
+          await _finishDisconnect(
+            handler,
+            _disconnectSourceFrom(args is Map ? args['source'] : args),
+            cancelledSystemStart: cancelled,
+          );
+        } finally {
+          if (cancelled != null) {
+            await _reportSystemStartDone(
+              'cancelledSystemStartDisconnectDone',
+              cancelled,
+            );
+          }
+        }
         break;
       default:
         break;
@@ -3284,18 +3373,21 @@ class InstalledApp {
 /// The service's entry when the system starts it with no app session;
 /// see [GlitchVpnCore.registerSystemStartHandler].
 @pragma('vm:entry-point')
-Future<void> glitchVpnCoreSystemStart() async {
+Future<void> glitchVpnCoreSystemStart(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   DartPluginRegistrant.ensureInitialized();
-  await GlitchVpnCore._runSystemStart();
+  GlitchVpnCore._installNativeHandler();
+  final attempt = args.isEmpty ? null : int.tryParse(args.first);
+  if (attempt != null) await GlitchVpnCore._runNativeSystemStart(attempt);
 }
 
 /// Headless disconnect when no isolate is up. Runs the handler stored by
 /// [GlitchVpnCore.registerDisconnectPressedHandler]. If that leaves the
-/// session up, the plugin disconnects itself. The service destroys this
-/// engine when this function reports that it has returned.
+/// session up, the plugin disconnects itself. An argument is the system start
+/// the Disconnect has cancelled: there is no session to stop then. The service
+/// destroys this engine when this function reports that it has returned.
 @pragma('vm:entry-point')
-Future<void> glitchVpnCoreBackgroundDisconnect() async {
+Future<void> glitchVpnCoreBackgroundDisconnect(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
   // The handler reads the app's storage, so the app's plugins register here.
   // The core channel is registered by the engine: a failure still leaves the
@@ -3304,7 +3396,9 @@ Future<void> glitchVpnCoreBackgroundDisconnect() async {
     DartPluginRegistrant.ensureInitialized();
   } catch (_) {}
   try {
-    await GlitchVpnCore._runBackgroundDisconnect();
+    await GlitchVpnCore._runBackgroundDisconnect(
+      args.isEmpty ? null : int.tryParse(args.first),
+    );
     // The stop ends in this isolate only when the core reports it.
     await GlitchVpnCore.awaitStopReported();
   } finally {
