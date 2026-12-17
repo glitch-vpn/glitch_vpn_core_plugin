@@ -85,6 +85,11 @@ app set as always-on VPN. A later cancel stays `DENIED`. A start
 the core accepts can still fail afterwards — a bad link, missing geo files,
 a failed handshake — and that failure arrives on `onStatusChanged` only.
 
+`configure(tunMtu:)` or `GlitchVpnCoreConfig.tunMtu` sets the tunnel's packet
+size. Left unset, the plugin uses 9000 on Windows, 1500 on Android and 1420
+elsewhere, and that one value is what the core and the Android interface are
+given.
+
 `initialize()` does no network I/O and no work you have to sequence around. It
 also restores state: called over a session that is still up — after a hot
 restart, an app relaunch, or against the Windows service — it replays the
@@ -99,18 +104,51 @@ await core.connect(engine: engine, config: otherLink, notification: texts, repla
 
 `replace: true` puts a session in the place of the running one: another server,
 another engine, other routing, a tunnel instead of a proxy or a proxy instead of
-a tunnel. Everything else about the call is `connect`. The status goes
-`connected` → `connecting` → `connected` on every platform, never through
-`disconnected`, and the previous session's server, exit IP and stats are cleared
-as it starts. With no session running it is a plain connect. Without `replace`,
-a `connect()` over a running session throws `BUSY`.
+a tunnel. Everything else about the call is `connect`. With no session running
+it is a plain connect. Without `replace`, a `connect()` over a running session
+throws `BUSY`.
+
+Where the loaded core reports the `sessionSwap` capability and the standing
+tunnel can carry the new session, the core changes the session under that
+tunnel. The status stays `connected`. `VpnStatusUpdate.switching` names the
+engine being asked for, from the change's `switching` until its `switched` or
+`failed`. `onSessionChange` (event 510) carries each step. The order when it
+works is `switching`, then 304 where the app has paths of its own, then 302
+for the new server, then `switched`, then 303 once the link is up. Stats (300)
+keep arriving: until `switched` they are the old session's, and from
+`switched` the counters and the duration start again from nothing. The
+previous exit address is cleared at `switched`. The plugin does not stop the
+engine and does not ask Windows to hold the traffic. On Android the service
+keeps the interface, the foreground, the notification and the wake lock, and
+its phase stays connected.
+
+A new engine that does not start sends `switching`, then `failed` with reason
+`start` and a `text`. `connect()` throws `SWAP_FAILED` and the message is that
+text. The old session, its server, its exit address, its stats and the status
+`connected` all stay. `failed` with reason `superseded` means a later
+`connect(replace: true)` took this call's place: this call throws
+`SWAP_SUPERSEDED`, and the later call is the one whose end matters.
+`disconnect()` while a change is open throws `REPLACE_CANCELLED` from the call
+that was waiting, the status goes to `disconnected`, and no 510 follows the
+stop.
+
+The core answers that the tunnel cannot stand — no session is up, either
+session is a proxy, the packet size, `disableIPv6` or `localNetworksDirect`
+differs, the tun2socks build differs, or the Windows service is older than the
+feature — with `EngineStart` result 3 and no event. The plugin then does the
+stop and start below. A core whose capabilities omit `sessionSwap` is not
+asked. On Android the plugin itself does not ask when the new session would
+need another interface. The service's inputs are compared here, including the
+split-tunnel app list, which the core cannot see.
 
 The plugin's own checks of the arguments come first, and on Android whether
 always-on allows a proxy. A refusal there throws its code and changes nothing:
 the running session goes on, and no status is sent.
 
-The order after that, all of it under the lock that serialises connects and
-disconnects:
+When the change is not under the standing tunnel, the order is the one below,
+all of it under the lock that serialises connects and disconnects. The status
+goes `connected` to `connecting` to `connected`, never through `disconnected`,
+and the previous session's server, exit IP and stats are cleared as it starts.
 
 1. The status goes to `connecting`. On Android the service's phase does too; its
    foreground, notification, wake lock and interface stay.
@@ -147,18 +185,25 @@ the new session is stopped like any other.
 #### Which changes keep the Android interface
 
 The interface stays when the new session needs the same one. Another server,
-another engine, other routing rules and other resolvers (`dns`) all keep it. The
-new engine answers what the apps have sent since the old one stopped. A TCP
-connection the old engine carried is reset, by its stop or at the app's next
-packet, and the app opens it again through the tunnel.
+another engine and other routing rules keep it, and so does `dnsAddress`. The
+core is told that address. Android is told the tunnel's own resolvers,
+`198.18.0.2` and, when the interface has an IPv6 address,
+`fdfe:dcba:9876::2`, each with a route of its own. They are the next addresses
+on the tunnel's network, not addresses of the interface, and not in 10/8,
+172.16/12 or 192.168/16. A change under the standing tunnel does not stop the
+old engine, so what the apps have sent stays with that tunnel. A stop and
+start leaves a gap: the new engine answers what has been sent since the old
+one stopped. A TCP connection the old engine carried is reset, by its stop or
+at the app's next packet, and the app opens it again through the tunnel.
 
 Another interface is needed when one of these differs:
 
 * the split tunnel: its kind, its apps, or one of those apps installed or
   installed again since the interface was established
 * `disableIPv6`, which takes the IPv6 address and route off the interface
-* `dnsAddress`, which Android itself asks, over TLS too
-* `tunMtu` of `GlitchVpnCoreConfig`
+* `tunMtu`, or the platform packet size when `tunMtu` is left unset
+* `localNetworksDirect`, which the core refuses to change under the standing
+  tunnel
 
 It is also needed when the old engine has not ended in step 2, or ended with its
 side of the interface still open, as that engine can still read it.
@@ -241,6 +286,11 @@ notification and support headless Disconnect after the app is swiped away.
 Ask for notification permission with `requestNotificationPermission`. Pass
 the app's title, other texts and traffic units to
 `connect(notification: VpnNotificationTexts(...))`.
+A notification left up after the process dies, with no session held and the
+service not in the foreground, is cancelled when the plugin attaches, when
+`initialize()` finds no session, and when that notification's Disconnect is
+pressed with no session. One that belongs to a live session, including a
+system start already in the foreground, stays.
 `updateNotification` changes them or the line under the title mid-session. The
 counter shows this app's network traffic since the session started, including
 proxied and direct engine traffic, protocol overhead and app fetches.
