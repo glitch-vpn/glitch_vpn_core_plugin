@@ -22,7 +22,14 @@ class MainActivity : FlutterActivity() {
         super.configureFlutterEngine(flutterEngine)
         val channel = MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "example/session_phase")
         channel.setMethodCallHandler { call, result ->
-            if (call.method == "phase") result.success(GlitchVpnService.phase.name) else result.notImplemented()
+            when (call.method) {
+                "phase" -> result.success(GlitchVpnService.phase.name)
+                "quickStart" -> {
+                    quickStart()
+                    result.success(null)
+                }
+                else -> result.notImplemented()
+            }
         }
         val phaseReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context, intent: Intent) {
@@ -36,6 +43,11 @@ class MainActivity : FlutterActivity() {
             registerReceiver(phaseReceiver, phaseChanges)
         }
         receiver = phaseReceiver
+    }
+
+    private fun quickStart() {
+        val start = Intent(this, GlitchVpnService::class.java).setAction(GlitchVpnService.ACTION_QUICK_START)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(start) else startService(start)
     }
 
     override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {

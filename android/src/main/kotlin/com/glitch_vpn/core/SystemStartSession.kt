@@ -8,8 +8,8 @@ internal const val SYSTEM_START_CANCELLED = "SYSTEM_START_CANCELLED"
  * One system start before a session is held, and a later start that arrives
  * during it.
  *
- * Always-on and a sticky restart outrank boot and a package replace. A
- * higher start raises the reason [readReason] returns. A decline that
+ * Always-on and a sticky restart outrank a quick action, which outranks boot
+ * and a package replace. A higher start raises the reason [readReason] returns. A decline that
  * answers a reason raised after that read does not stop: the caller runs
  * the handler again and the next read returns the raised reason. After
  * [connectBegan], a decline leaves that connect running.
@@ -102,7 +102,8 @@ internal class SystemStartSession {
     }
 
     private fun rank(reason: String): Int = when (reason) {
-        SystemStarts.REASON_ALWAYS_ON, SystemStarts.REASON_RESTART -> 1
+        SystemStarts.REASON_ALWAYS_ON, SystemStarts.REASON_RESTART -> 2
+        SystemStarts.REASON_QUICK_ACTION -> 1
         else -> 0
     }
 }

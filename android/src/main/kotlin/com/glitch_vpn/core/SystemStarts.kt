@@ -5,8 +5,9 @@ package com.glitch_vpn.core
  * deliver them are switched on.
  *
  * A missing intent is Android restarting a sticky service after the process
- * died. Boot and a replaced package are the two receivers. Any other start
- * the system delivers, always-on included, stays always-on.
+ * died. Boot and a replaced package are the two receivers. A quick action is
+ * the app's own native code, a settings tile say. Any other start the system
+ * delivers, always-on included, stays always-on.
  *
  * The receivers are disabled in the manifest, so a component left at the
  * default is off. The switch is on only when every receiver is enabled.
@@ -23,6 +24,7 @@ internal object SystemStarts {
     const val REASON_UPDATE = "update"
     const val REASON_RESTART = "restart"
     const val REASON_ALWAYS_ON = "alwaysOn"
+    const val REASON_QUICK_ACTION = "quickAction"
 
     val receivers: List<SystemStartReceiver> = listOf(
         SystemStartReceiver.Boot,
@@ -33,6 +35,7 @@ internal object SystemStarts {
         !intentPresent -> REASON_RESTART
         action == ACTION_BOOT -> REASON_BOOT
         action == ACTION_PACKAGE_REPLACED -> REASON_UPDATE
+        action == GlitchVpnService.ACTION_QUICK_START -> REASON_QUICK_ACTION
         else -> REASON_ALWAYS_ON
     }
 

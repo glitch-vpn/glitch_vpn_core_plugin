@@ -141,6 +141,10 @@ enum VpnSystemStart {
 
   /// The package was replaced.
   update,
+
+  /// The app's own native code started the service with
+  /// `GlitchVpnService.ACTION_QUICK_START`: a quick settings tile, say.
+  quickAction,
 }
 
 /// Why [GlitchVpnCore.registerDisconnectPressedHandler] ran.
@@ -908,8 +912,9 @@ class GlitchVpnCore {
   }
 
   /// Android: [handler] runs when the system starts the service with no app
-  /// session behind it — always-on, boot after unlock, a replaced package, or
-  /// a restart after the app's process died. It runs after [initialize], in the UI's
+  /// session behind it — always-on, boot after unlock, a replaced package, a
+  /// restart after the app's process died, or a quick action of the app's native
+  /// code. It runs after [initialize], in the UI's
   /// isolate when one is up and otherwise in a fresh background isolate with
   /// none of the UI's state: it calls [configure] and
   /// [registerDisconnectPressedHandler] itself if it needs them. It awaits
@@ -917,8 +922,8 @@ class GlitchVpnCore {
   /// engine running declines the start, and the service stops. [handler] must
   /// be a top-level or static function marked `@pragma('vm:entry-point')`.
   /// Null unregisters. Registration persists across launches; with none, a
-  /// system start stops at once. Boot, update and restart may connect a tunnel
-  /// or a proxy. For [VpnSystemStart.alwaysOn], connect a tunnel or return to
+  /// system start stops at once. Boot, update, restart and a quick action may
+  /// connect a tunnel or a proxy. For [VpnSystemStart.alwaysOn], connect a tunnel or return to
   /// decline if the app's chosen mode is proxy.
   static Future<void> registerSystemStartHandler(
     Future<void> Function(VpnSystemStart start)? handler,
@@ -1012,6 +1017,8 @@ class GlitchVpnCore {
         return VpnSystemStart.boot;
       case 'update':
         return VpnSystemStart.update;
+      case 'quickAction':
+        return VpnSystemStart.quickAction;
       default:
         return VpnSystemStart.alwaysOn;
     }

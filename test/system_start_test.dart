@@ -105,6 +105,17 @@ void main() {
     expect(_handledStarts, [VpnSystemStart.update]);
   });
 
+  test('a quick action reaches the handler as one', () async {
+    systemStart = {
+      'handle': handleOf(_recordingHandler),
+      'reason': 'quickAction',
+    };
+
+    await GlitchVpnCore.debugRunSystemStart();
+
+    expect(_handledStarts, [VpnSystemStart.quickAction]);
+  });
+
   test('an unknown reason stays always-on', () async {
     systemStart = {'handle': handleOf(_recordingHandler), 'reason': 'nope'};
 

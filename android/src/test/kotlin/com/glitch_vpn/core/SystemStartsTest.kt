@@ -26,6 +26,15 @@ internal class SystemStartsTest {
     }
 
     @Test
+    fun aQuickActionHasItsOwnReasonAndARestartAfterItIsARestart() {
+        assertEquals("quickAction", SystemStarts.REASON_QUICK_ACTION)
+        val quick = GlitchVpnService.ACTION_QUICK_START
+        assertEquals(SystemStarts.REASON_QUICK_ACTION, SystemStarts.systemStartReason(quick, intentPresent = true))
+        assertEquals(SystemStarts.REASON_RESTART, SystemStarts.systemStartReason(null, intentPresent = false))
+        assertFalse(SystemStarts.fromReceiver(SystemStarts.REASON_QUICK_ACTION))
+    }
+
+    @Test
     fun aMissingIntentIsARestartAndEveryOtherStartStaysAlwaysOn() {
         assertEquals("restart", SystemStarts.REASON_RESTART)
         assertEquals("alwaysOn", SystemStarts.REASON_ALWAYS_ON)

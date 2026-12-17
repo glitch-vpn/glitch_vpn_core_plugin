@@ -221,8 +221,14 @@ internal class SystemStartSessionTest {
     }
 
     @Test
-    fun bootUpdateAndStickyRestartAcceptEitherSessionKind() {
-        for (reason in listOf(SystemStarts.REASON_BOOT, SystemStarts.REASON_UPDATE, SystemStarts.REASON_RESTART)) {
+    fun everyStartButAlwaysOnAcceptsEitherSessionKind() {
+        val reasons = listOf(
+            SystemStarts.REASON_BOOT,
+            SystemStarts.REASON_UPDATE,
+            SystemStarts.REASON_RESTART,
+            SystemStarts.REASON_QUICK_ACTION,
+        )
+        for (reason in reasons) {
             for (kind in SessionKind.entries) {
                 val held = ServiceSession()
                 val session = SystemStartSession()
@@ -297,6 +303,39 @@ internal class SystemStartSessionTest {
         assertNull(session.attempt)
         assertNull(session.readReason(attempt))
         assertNull(session.cancelPending(sessionHeld = false))
+    }
+
+    @Test
+    fun aQuickActionIsDeclinedAndCancelledLikeAnyStart() {
+        val session = SystemStartSession()
+        assertEquals(SystemStartArrival.Begin, session.onStart(SystemStarts.REASON_QUICK_ACTION, false))
+        assertEquals(SystemStarts.REASON_QUICK_ACTION, session.readReason())
+        assertEquals(SystemStartDecline.Stop, session.onDecline(sessionHeld = false))
+
+        session.onStart(SystemStarts.REASON_QUICK_ACTION, false)
+        val attempt = checkNotNull(session.attempt)
+        assertEquals(attempt, session.cancelPending(sessionHeld = false))
+        assertEquals(false, session.isCurrent(attempt))
+    }
+
+    @Test
+    fun alwaysOnStillTakesATunnelOnlyWhenItArrivesDuringAQuickAction() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_QUICK_ACTION, false)
+        assertEquals(SystemStartArrival.Raised, session.onStart(SystemStarts.REASON_ALWAYS_ON, false))
+        assertEquals(false, session.allowsConnect(SessionKind.Proxy, held = null, alwaysOn = null))
+        assertEquals(SystemStartArrival.Absorbed, session.onStart(SystemStarts.REASON_QUICK_ACTION, false))
+        assertEquals(false, session.allowsConnect(SessionKind.Proxy, held = null, alwaysOn = null))
+    }
+
+    @Test
+    fun aQuickActionDuringBootIsNotLostWhenTheHandlerDeclinesBoot() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_BOOT, false)
+        session.readReason()
+        assertEquals(SystemStartArrival.Raised, session.onStart(SystemStarts.REASON_QUICK_ACTION, false))
+        assertEquals(SystemStartDecline.RunAgain, session.onDecline(sessionHeld = false))
+        assertEquals(SystemStarts.REASON_QUICK_ACTION, session.readReason())
     }
 
     @Test

@@ -992,6 +992,10 @@ class _CoreTestPageState extends State<CoreTestPage> {
           if (Platform.isAndroid) ...[
             Text('Android session: ${_sessionKind?.name ?? 'none'}'),
             Text('Session phase (native): ${_sessionPhase ?? 'unknown'}'),
+            OutlinedButton(
+              onPressed: () => _phaseChannel.invokeMethod('quickStart'),
+              child: const Text('Quick start (native, as a tile)'),
+            ),
             StreamBuilder<bool>(
               stream: GlitchVpnCore.onNetworkBlocked,
               builder: (context, snapshot) => Text(

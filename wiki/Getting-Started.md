@@ -265,7 +265,9 @@ Android can also start the service itself. Always-on requests a VPN tunnel,
 and Android restarts a sticky service after the process dies. Boot after the
 first unlock and package replacement can start it if the app enables
 start-with-system. The plugin passes the reason to the app's registered
-handler so it can reconnect or decline.
+handler so it can reconnect or decline. A quick settings tile or a launcher
+shortcut starts the same handler with a foreground start of `GlitchVpnService`
+whose action is `GlitchVpnService.ACTION_QUICK_START`.
 
 ```dart
 @pragma('vm:entry-point')
@@ -290,10 +292,10 @@ leaves the foreground at once, and a `connect()` the handler makes later throws
 was. The registered disconnect handler still runs, and the plugin does not
 disconnect after it. A start asked after the cancel runs its handler as usual.
 
-`start` is `alwaysOn`, `restart`, `boot` or `update`. An unknown reason is
+`start` is `alwaysOn`, `restart`, `boot`, `update` or `quickAction`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and
 otherwise in a fresh one with none of the UI's state, so it calls
-`configure()` itself. A handler can start a proxy on boot, update or restart.
+`configure()` itself. A handler can start a proxy on any of them but always-on.
 If an always-on request arrives with proxy selected, the handler can return
 without connecting to decline. Attempting a proxy for that request throws
 `ALWAYS_ON_REQUIRES_VPN`, and so does replacing a tunnel with a proxy while

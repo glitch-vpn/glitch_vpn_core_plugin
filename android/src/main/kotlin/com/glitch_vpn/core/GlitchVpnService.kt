@@ -47,6 +47,13 @@ class GlitchVpnService : VpnService() {
         const val ACTION_DISCONNECTING = "com.glitch_vpn.core.ACTION_DISCONNECTING"
         const val ACTION_SESSION_PHASE = "com.glitch_vpn.core.SESSION_PHASE"
 
+        /**
+         * For the app's own native code, a quick settings tile among them: a
+         * foreground start of this service that runs the stored system-start
+         * handler with the reason `quickAction`.
+         */
+        const val ACTION_QUICK_START = "com.glitch_vpn.core.ACTION_QUICK_START"
+
         const val EXTRA_ADDRESSES = "addresses"
         const val EXTRA_ROUTES    = "routes"
         const val EXTRA_MTU       = "mtu"
@@ -278,8 +285,9 @@ class GlitchVpnService : VpnService() {
             ACTION_START_PROXY -> handleActionStart(intent, SessionKind.Proxy)
             ACTION_SYSTEM_START_DECLINED -> handleSystemStartDeclined(intent.systemStartAttempt())
             // Not one of the session actions. A null intent is a sticky
-            // restart; boot and package-replace are the receivers; the rest
-            // (always-on, android.net.VpnService) stays always-on.
+            // restart; boot and package-replace are the receivers; a quick
+            // action is the app's own native code; the rest (always-on,
+            // android.net.VpnService) stays always-on.
             else -> handleSystemStart(SystemStarts.systemStartReason(action, intent != null))
         }
     }
