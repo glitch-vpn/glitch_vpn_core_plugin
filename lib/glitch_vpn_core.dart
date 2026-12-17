@@ -1801,14 +1801,15 @@ class GlitchVpnCore {
 
   /// With [replace], puts this session in the place of the running one. The
   /// status goes from `connected` to `connecting` and back, never through
-  /// `disconnected`, and on Android the tunnel's interface stays up until the
-  /// new one stands. A replace that fails, a refusal below included, ends as a
+  /// `disconnected`, and on Android the tunnel's interface stays when the new
+  /// session needs the same one. A replace refused before anything starts leaves the
+  /// running session and its status as they are. One that fails later ends as a
   /// connect that fails: the running session is over too. With no session
   /// running it is a plain connect.
   ///
   /// Throws [PlatformException] when the start is refused, and every refusal
-  /// except `BUSY`, `SYSTEM_START_CANCELLED` and `REPLACE_CANCELLED` sets
-  /// [onStatusChanged] to error.
+  /// except `BUSY`, `SYSTEM_START_CANCELLED`, `REPLACE_CANCELLED` and one that
+  /// leaves a running session as it is sets [onStatusChanged] to error.
   /// A start the core accepts
   /// and that fails afterwards (a bad link, missing geo files, a failed
   /// handshake) does not throw: it arrives on [onStatusChanged] only.
@@ -1816,7 +1817,7 @@ class GlitchVpnCore {
   /// The exception's message is the status reason, word for word:
   /// - `ENGINE_NOT_IN_BUILD`, `UNSUPPORTED_STRATEGY` ([balancerStrategiesFor]),
   ///   `UNSUPPORTED_DOMAIN_STRATEGY` ([domainStrategiesFor]),
-  ///   `RELATIVE_GEO_PATH`:
+  ///   `RELATIVE_GEO_PATH`, `INVALID_ROUTING`, `ROUTE_TARGETS_NOT_IN_BUILD`:
   ///   refused before anything starts.
   /// - `ELEVATION_REQUIRED`: Windows without admin rights; [ensureAdmin] may
   ///   already be relaunching the app elevated.
@@ -1825,7 +1826,8 @@ class GlitchVpnCore {
   ///   administrator prompt and no engine was started or stopped in this
   ///   process. The reason is `service stopped`.
   /// - `PREPARE_TUNNEL_FAILED`: Android gave no TUN fd.
-  /// - `INVALID_PROXY_PORT`: Android proxy ports must be in 1–65535.
+  /// - `INVALID_PROXY_PORT`: Android proxy ports must be in 1–65535. Refused
+  ///   before anything starts.
   ///
   /// The exception carries its source's own message:
   /// - `BUSY`: a session is connecting or connected and keeps its status. Not
@@ -1842,6 +1844,7 @@ class GlitchVpnCore {
   ///   promote the foreground service.
   /// - `ALWAYS_ON_REQUIRES_VPN`: a proxy was requested for Android's
   ///   always-on VPN start, or in place of a tunnel Android keeps always on.
+  ///   With [replace] it is refused before anything starts.
   /// - `SYSTEM_START_CANCELLED`: Disconnect cancelled the Android system
   ///   start whose handler called `connect()`.
   /// - `XRAY_START_FAILED`, `MIHOMO_START_FAILED`: the
@@ -1906,6 +1909,74 @@ class GlitchVpnCore {
     await _runStart(() async {
       await _checkSystemStart();
       await awaitStopReported();
+      if (_isAndroid &&
+          proxyPort != null &&
+          (proxyPort < 1 || proxyPort > 65535)) {
+        throw _refuseStart(
+          'INVALID_PROXY_PORT',
+          'Proxy port must be in 1–65535',
+        );
+      }
+
+      if (_isAndroid &&
+          proxyPort != null &&
+          _sessionHeld &&
+          await _ch.invokeMethod<bool>('proxyMayReplace') == false) {
+        throw _refuseStart(
+          'ALWAYS_ON_REQUIRES_VPN',
+          'Android always-on requires a VPN tunnel',
+        );
+      }
+
+      final engines = await engineIds();
+      if (engines.isNotEmpty && !engines.contains(engine.name)) {
+        throw _refuseStart(
+          'ENGINE_NOT_IN_BUILD',
+          'Engine "${engine.name}" is not in this build (available: ${engines.join(', ')})',
+        );
+      }
+
+      if (balancerStrategy.isNotEmpty &&
+          !balancerStrategiesFor(engine).contains(balancerStrategy)) {
+        throw _refuseStart(
+          'UNSUPPORTED_STRATEGY',
+          'Balancer "$balancerStrategy" not supported by ${engine.name}',
+        );
+      }
+
+      final routingError = routing?.validationError();
+      if (routingError != null) {
+        throw _refuseStart('INVALID_ROUTING', routingError);
+      }
+      if ((routing?.usesTargets ?? false) && !await routeTargetsSupported()) {
+        throw _refuseStart(
+          'ROUTE_TARGETS_NOT_IN_BUILD',
+          'This core build does not carry named route targets',
+        );
+      }
+
+      final effectiveDomainStrategy = domainStrategy.trim();
+      if (effectiveDomainStrategy.isNotEmpty &&
+          !domainStrategiesFor(engine).contains(effectiveDomainStrategy)) {
+        throw _refuseStart(
+          'UNSUPPORTED_DOMAIN_STRATEGY',
+          'domainStrategy "$domainStrategy" not supported by ${engine.name}',
+        );
+      }
+
+      // The engine may run in the service process whose working directory the
+      // caller cannot know - a relative dir would silently fall back to the
+      // default and evaluate geo rules against the wrong database.
+      final effectiveGeoAssetsDir = geoAssetsDir.trim();
+      if (effectiveGeoAssetsDir.isNotEmpty &&
+          !debugIsAbsolutePath(effectiveGeoAssetsDir)) {
+        throw _refuseStart(
+          'RELATIVE_GEO_PATH',
+          'geoAssetsDir "$geoAssetsDir" must be an absolute path',
+        );
+      }
+
+      // After the checks, whose waits a session can end in.
       final currentStatus = VpnStatusChannel.instance.value.status;
 
       if (currentStatus == VpnStatus.disconnecting ||
@@ -1928,60 +1999,6 @@ class GlitchVpnCore {
         throw PlatformException(
           code: 'BUSY',
           message: 'connect() while ${currentStatus.name}',
-        );
-      }
-
-      if (_isAndroid &&
-          proxyPort != null &&
-          (proxyPort < 1 || proxyPort > 65535)) {
-        throw _refuse('INVALID_PROXY_PORT', 'Proxy port must be in 1–65535');
-      }
-
-      final engines = await engineIds();
-      if (engines.isNotEmpty && !engines.contains(engine.name)) {
-        throw _refuse(
-          'ENGINE_NOT_IN_BUILD',
-          'Engine "${engine.name}" is not in this build (available: ${engines.join(', ')})',
-        );
-      }
-
-      if (balancerStrategy.isNotEmpty &&
-          !balancerStrategiesFor(engine).contains(balancerStrategy)) {
-        throw _refuse(
-          'UNSUPPORTED_STRATEGY',
-          'Balancer "$balancerStrategy" not supported by ${engine.name}',
-        );
-      }
-
-      final routingError = routing?.validationError();
-      if (routingError != null) {
-        throw _refuse('INVALID_ROUTING', routingError);
-      }
-      if ((routing?.usesTargets ?? false) && !await routeTargetsSupported()) {
-        throw _refuse(
-          'ROUTE_TARGETS_NOT_IN_BUILD',
-          'This core build does not carry named route targets',
-        );
-      }
-
-      final effectiveDomainStrategy = domainStrategy.trim();
-      if (effectiveDomainStrategy.isNotEmpty &&
-          !domainStrategiesFor(engine).contains(effectiveDomainStrategy)) {
-        throw _refuse(
-          'UNSUPPORTED_DOMAIN_STRATEGY',
-          'domainStrategy "$domainStrategy" not supported by ${engine.name}',
-        );
-      }
-
-      // The engine may run in the service process whose working directory the
-      // caller cannot know - a relative dir would silently fall back to the
-      // default and evaluate geo rules against the wrong database.
-      final effectiveGeoAssetsDir = geoAssetsDir.trim();
-      if (effectiveGeoAssetsDir.isNotEmpty &&
-          !debugIsAbsolutePath(effectiveGeoAssetsDir)) {
-        throw _refuse(
-          'RELATIVE_GEO_PATH',
-          'geoAssetsDir "$geoAssetsDir" must be an absolute path',
         );
       }
 
@@ -2084,6 +2101,13 @@ class GlitchVpnCore {
     VpnStatusChannel.instance.emit(VpnStatus.error, reason: reason);
     return PlatformException(code: code, message: reason);
   }
+
+  /// A refusal of [connect]'s own checks, before it has touched anything: a
+  /// session in progress goes on, and its status with it.
+  static PlatformException _refuseStart(String code, String reason) =>
+      _sessionHeld
+      ? PlatformException(code: code, message: reason)
+      : _refuse(code, reason);
 
   // ensureAdmin() returning false may mean a UAC relaunch is under way and
   // this process is about to exit; the caller decides whether to say so.

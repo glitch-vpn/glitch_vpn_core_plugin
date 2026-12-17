@@ -94,6 +94,8 @@ class GlitchVpnService : VpnService() {
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
         internal val currentSession: Long? get() = instance?.sessions?.current
 
+        internal val proxyMayReplace: Boolean get() = instance?.allowsSession(SessionKind.Proxy) ?: true
+
         /**
          * The engine of [session] is about to stop for a session that replaces
          * it. A direct call on the main thread, so it is done before the stop.
@@ -759,6 +761,9 @@ class GlitchVpnService : VpnService() {
         screenReceiver = null
     }
 
+    private fun allowsSession(kind: SessionKind): Boolean =
+        systemStarts.allowsConnect(kind, heldSession.kind, alwaysOnState()?.first)
+
     private fun handleActionStart(intent: Intent?, kind: SessionKind): Int {
         val attempt = intent.systemStartAttempt()
         if (attempt != null && !systemStarts.isCurrent(attempt)) {
@@ -766,7 +771,7 @@ class GlitchVpnService : VpnService() {
             stopIfIdle()
             return Service.START_NOT_STICKY
         }
-        if (!systemStarts.allowsConnect(kind, heldSession.kind, alwaysOnState()?.first)) {
+        if (!allowsSession(kind)) {
             sendStartError(intent, "ALWAYS_ON_REQUIRES_VPN", "Android always-on requires a VPN tunnel")
             return Service.START_NOT_STICKY
         }

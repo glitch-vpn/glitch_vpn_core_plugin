@@ -294,6 +294,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 null -> null
             })
 
+            "proxyMayReplace" -> result.success(GlitchVpnService.proxyMayReplace)
+
             "registerSystemStartHandler" -> {
                 val ctx = appContext ?: run { result.success(false); return }
                 PluginPrefs.setSystemStartHandle(ctx, call.argument<Number>("handle")?.toLong())

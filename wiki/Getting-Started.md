@@ -70,7 +70,8 @@ which server won.
 
 `connect()` throws a `PlatformException` when the start is refused, and its
 `code` says why; the method lists them all. `BUSY` leaves the session in
-progress and its status alone, and `REPLACE_CANCELLED` is a disconnect
+progress and its status alone, as does a replace refused before it begins, and
+`REPLACE_CANCELLED` is a disconnect
 ([Replacing a session](#replacing-a-session)). Every other refusal also sets `onStatusChanged`
 to error: for the plugin's own checks (`ENGINE_NOT_IN_BUILD`,
 `UNSUPPORTED_STRATEGY`, `ELEVATION_REQUIRED`, `SERVICE_NOT_RUNNING`, ...) the
@@ -104,7 +105,12 @@ a tunnel. Everything else about the call is `connect`. The status goes
 as it starts. With no session running it is a plain connect. Without `replace`,
 a `connect()` over a running session throws `BUSY`.
 
-The order, all of it under the lock that serialises connects and disconnects:
+The plugin's own checks of the arguments come first, and on Android whether
+always-on allows a proxy. A refusal there throws its code and changes nothing:
+the running session goes on, and no status is sent.
+
+The order after that, all of it under the lock that serialises connects and
+disconnects:
 
 1. The status goes to `connecting`. On Android the service's phase does too; its
    foreground, notification, wake lock and interface stay.
@@ -132,12 +138,11 @@ unanswered, or 30 seconds after step 1 with no new session. An end carries the
 number of its session, and the service ignores one that names an earlier
 session.
 
-A replace that fails at any step ends as a connect that fails: the status says
-`error`, once, and nothing is left running. That includes a refusal of the
-plugin's own checks. `disconnect()` during a replace
-ends both sessions. Until step 4 the new engine is not started and `connect()`
-throws `REPLACE_CANCELLED` with the status `disconnected`; later, the new
-session is stopped like any other.
+A replace that fails at any of these steps ends as a connect that fails: the
+status says `error`, once, and nothing is left running. `disconnect()` during a
+replace ends both sessions. Until step 4 the new engine is not started and
+`connect()` throws `REPLACE_CANCELLED` with the status `disconnected`; later,
+the new session is stopped like any other.
 
 #### Which changes keep the Android interface
 

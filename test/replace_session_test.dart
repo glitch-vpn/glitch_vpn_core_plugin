@@ -35,6 +35,7 @@ class _Device {
   int startResult = 0;
   String? tunnelRefusal;
   Object? engineEnded;
+  bool proxyMayReplace = true;
   Completer<void>? preparing;
   Completer<void>? starting;
 
@@ -52,6 +53,8 @@ class _Device {
         session++;
         final isTunnel = call.method == 'prepareTunnel';
         return {'fd': isTunnel ? 100 + session : null, 'session': session};
+      case 'proxyMayReplace':
+        return proxyMayReplace;
       case 'stopTunnel':
         steps.add('finalize $named');
       case 'showNotificationPhase' when args['phase'] != 'connected':
@@ -567,9 +570,11 @@ void main() {
 
     test('is let go when the replace gives up before the start', () async {
       await sessionUp(VpnEngine.xray);
+      GlitchVpnCore.debugSetTun2SocksConfig =
+          ({required mtu, required udpTimeoutSeconds}) => throw StateError('x');
       final replacing = expectLater(
-        connect(VpnEngine.xray, replace: true, geoAssetsDir: 'geo'),
-        refused('RELATIVE_GEO_PATH'),
+        connect(VpnEngine.xray, replace: true),
+        throwsStateError,
       );
       await turns();
       await engineStopped();
@@ -583,9 +588,11 @@ void main() {
     test('is not let go when it was never held', () async {
       answer = 4;
       await sessionUp(VpnEngine.xray);
+      GlitchVpnCore.debugSetTun2SocksConfig =
+          ({required mtu, required udpTimeoutSeconds}) => throw StateError('x');
       final replacing = expectLater(
-        connect(VpnEngine.xray, replace: true, geoAssetsDir: 'geo'),
-        refused('RELATIVE_GEO_PATH'),
+        connect(VpnEngine.xray, replace: true),
+        throwsStateError,
       );
       await turns();
       await engineStopped();
@@ -699,16 +706,109 @@ void main() {
     },
   );
 
-  group('a replace that fails lets the interface go and says so once:', () {
-    Future<void> replaceFails(
-      Matcher failure, {
+  group('a replace refused before it begins leaves the session running:', () {
+    Future<void> refusedOver(
+      String code,
+      Future<void> Function() replace,
+    ) async {
+      await sessionUp(VpnEngine.xray);
+      await expectLater(replace(), refused(code));
+      expect(device.steps, isEmpty);
+      expect(statuses, isEmpty);
+      expect(status.value.status, VpnStatus.connected);
+
+      await event(504);
+      expect(device.steps, ['finalize 1']);
+      expect(statuses, [VpnStatus.disconnected]);
+    }
+
+    Future<void> replace({
+      VpnEngine engine = VpnEngine.xray,
+      String balancerStrategy = '',
+      String domainStrategy = '',
+      VpnRouting? routing,
       String geoAssetsDir = '',
-    }) async {
-      final replacing = connect(
-        VpnEngine.mihomo,
-        replace: true,
-        geoAssetsDir: geoAssetsDir,
+      int? proxyPort,
+    }) => core.connect(
+      engine: engine,
+      config: 'sample',
+      notification: _texts,
+      balancerStrategy: balancerStrategy,
+      domainStrategy: domainStrategy,
+      routing: routing,
+      geoAssetsDir: geoAssetsDir,
+      proxyPort: proxyPort,
+      replace: true,
+    );
+
+    for (final (code, refusedReplace) in [
+      ('RELATIVE_GEO_PATH', () => replace(geoAssetsDir: 'geo')),
+      ('INVALID_PROXY_PORT', () => replace(proxyPort: 70000)),
+      ('UNSUPPORTED_STRATEGY', () => replace(balancerStrategy: 'url-test')),
+      (
+        'UNSUPPORTED_DOMAIN_STRATEGY',
+        () => replace(engine: VpnEngine.mihomo, domainStrategy: 'ipifnonmatch'),
+      ),
+      (
+        'ROUTE_TARGETS_NOT_IN_BUILD',
+        () => replace(
+          routing: const VpnRouting(
+            targets: VpnRouteTargets(
+              servers: [VpnRouteServer(id: 'a', link: 'sample')],
+            ),
+          ),
+        ),
+      ),
+    ]) {
+      test(code, () => refusedOver(code, refusedReplace));
+    }
+
+    test('an engine this build lacks', () async {
+      GlitchVpnCore.debugCapabilitiesJsonProvider = () async =>
+          '{"engines":["xray"]}';
+      await refusedOver(
+        'ENGINE_NOT_IN_BUILD',
+        () => replace(engine: VpnEngine.mihomo),
       );
+    });
+
+    test('a proxy that always-on forbids', () async {
+      device.proxyMayReplace = false;
+      await refusedOver(
+        'ALWAYS_ON_REQUIRES_VPN',
+        () => replace(proxyPort: 1080),
+      );
+    });
+
+    test('a proxy, with its credentials', () async {
+      await sessionUp(VpnEngine.xray, proxyPort: 1080);
+      final credentials = core.proxyCredentials;
+      await expectLater(
+        replace(geoAssetsDir: 'geo'),
+        refused('RELATIVE_GEO_PATH'),
+      );
+      expect(credentials, isNotNull);
+      expect(core.proxyCredentials, credentials);
+      expect(device.steps, isEmpty);
+    });
+  });
+
+  test('a session that ends during the checks is not replaced', () async {
+    await sessionUp(VpnEngine.xray);
+    final checking = Completer<String>();
+    GlitchVpnCore.debugResetCapabilitiesCache();
+    GlitchVpnCore.debugCapabilitiesJsonProvider = () => checking.future;
+    final replacing = connect(VpnEngine.xray, replace: true);
+    await turns();
+    await engineStopped();
+    checking.complete('{"engines":["xray","mihomo"]}');
+    await replacing;
+    expect(device.steps, ['finalize 1', 'prepareTunnel', 'start xray on 102']);
+  });
+
+  group('a replace that fails lets the interface go and says so once:', () {
+    Future<void> replaceFails(Matcher failure) async {
+      final replacing = connect(VpnEngine.mihomo, replace: true);
       final failed = expectLater(replacing, failure);
       await turns();
       await engineStopped();
@@ -717,12 +817,6 @@ void main() {
 
     tearDown(() {
       expect(statuses, [VpnStatus.connecting, VpnStatus.error]);
-    });
-
-    test('a refused config', () async {
-      await sessionUp(VpnEngine.xray);
-      await replaceFails(refused('RELATIVE_GEO_PATH'), geoAssetsDir: 'geo');
-      expect(device.steps, ['replacing 1', 'stop xray', 'finalize 1']);
     });
 
     test('a refused interface', () async {
