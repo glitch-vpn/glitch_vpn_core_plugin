@@ -20,10 +20,11 @@ internal enum class SessionKind {
  * over from a tunnel. [release] closes it at the session's end. The whole
  * order of a replace is in the wiki, Getting Started, *Replacing a session*.
  */
-internal class ServiceSession(private val onCloseFailed: (Throwable) -> Unit = {}) {
+internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed: (Throwable) -> Unit = {}) {
     @Volatile var kind: SessionKind? = null
         private set
-    @Volatile private var descriptor: Closeable? = null
+    @Volatile private var descriptor: Descriptor? = null
+    @Volatile private var builtFrom: TunnelInterface? = null
 
     /** The engine is stopping for a session that takes this one's place. */
     var replacing = false
@@ -37,11 +38,29 @@ internal class ServiceSession(private val onCloseFailed: (Throwable) -> Unit = {
         replacing = true
     }
 
-    /** [opened] is the interface `establish()` has just put up; null for a proxy. */
-    fun hold(kind: SessionKind, opened: Closeable? = null) {
-        if (opened != null) {
+    /**
+     * The held descriptor when it serves the session that replaces this one,
+     * which needs [wanted]; null when that session needs an interface of its
+     * own. An engine that has not [engineEnded] still reads the held one and
+     * would take the new engine's packets.
+     */
+    fun descriptorFor(wanted: TunnelInterface, engineEnded: Boolean): Descriptor? =
+        descriptor.takeIf { replacing && engineEnded && builtFrom == wanted }
+
+    /** Android has taken the VPN from this app: the held interface carries nothing more. */
+    fun interfaceRevoked() {
+        builtFrom = null
+    }
+
+    /**
+     * [opened] is the interface the session runs on, built from [builtFrom]:
+     * the one `establish()` has just put up or the held one; null for a proxy.
+     */
+    fun hold(kind: SessionKind, opened: Descriptor? = null, builtFrom: TunnelInterface? = null) {
+        if (opened != null && opened !== descriptor) {
             closeDescriptor()
             descriptor = opened
+            this.builtFrom = builtFrom
         }
         this.kind = kind
         replacing = false
@@ -63,6 +82,7 @@ internal class ServiceSession(private val onCloseFailed: (Throwable) -> Unit = {
     private fun closeDescriptor() {
         val closing = descriptor ?: return
         descriptor = null
+        builtFrom = null
         try { closing.close() } catch (t: Throwable) { onCloseFailed(t) }
     }
 

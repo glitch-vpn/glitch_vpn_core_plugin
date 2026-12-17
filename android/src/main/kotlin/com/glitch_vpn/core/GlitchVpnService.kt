@@ -63,6 +63,7 @@ class GlitchVpnService : VpnService() {
         const val EXTRA_DNS       = "dnsAddress"
         const val EXTRA_SPLIT_TYPE = "splitType"
         const val EXTRA_SPLIT_APPS = "splitApps"
+        internal const val EXTRA_ENGINE_ENDED = "engineEnded"
         internal const val EXTRA_SYSTEM_START_ATTEMPT = "systemStartAttempt"
         internal const val EXTRA_SESSION = "session"
 
@@ -244,7 +245,7 @@ class GlitchVpnService : VpnService() {
     @Volatile private var disconnecting: Boolean = false
     private var finalized = false
 
-    private val heldSession = ServiceSession { Log.w(TAG, "PFD close error: ${it.message}") }
+    private val heldSession = ServiceSession<ParcelFileDescriptor> { Log.w(TAG, "PFD close error: ${it.message}") }
 
     // Delayed callbacks act only for the session that posted them.
     private val sessions = SessionGeneration()
@@ -789,94 +790,53 @@ class GlitchVpnService : VpnService() {
 
         return when (kind) {
             SessionKind.Tunnel -> establishTunnel(intent)
-            SessionKind.Proxy -> holdSession(intent, SessionKind.Proxy, null)
+            SessionKind.Proxy -> holdSession(intent, SessionKind.Proxy)
         }
     }
 
-    private fun establishTunnel(intent: Intent?): Int {
-        val builder = Builder()
-        // The system's VPN settings show the session name.
-        val sessionName = texts?.title?.ifBlank { null } ?: appLabel()
-        val mtu = intent?.getIntExtra(EXTRA_MTU, 1420) ?: 1420
-        
-        val addresses = intent?.getStringArrayExtra(EXTRA_ADDRESSES) ?: arrayOf("10.0.0.2/32")
-
-        val routes = intent?.getStringArrayExtra(EXTRA_ROUTES) ?: arrayOf("0.0.0.0/0")
-
-        builder.setSession(sessionName)
-        builder.setMtu(mtu)
-
-        // Split tunneling extras come first so we can decide whether to disallow our own app
+    private fun wantedInterface(intent: Intent?): TunnelInterface {
         val splitType = intent?.getStringExtra(EXTRA_SPLIT_TYPE)
-        val splitApps = if (Build.VERSION.SDK_INT >= 33) {
-            intent?.getStringArrayExtra(EXTRA_SPLIT_APPS)
-        } else {
-            @Suppress("DEPRECATION")
-            intent?.getStringArrayExtra(EXTRA_SPLIT_APPS)
-        }
-
-        val appRoutingOutcome = applyAppRouting(
-            object : AppRoutingTarget {
-                override fun isInstalled(packageName: String) =
-                    try { packageManager.getApplicationInfo(packageName, 0); true }
-                    catch (_: PackageManager.NameNotFoundException) { false }
-
-                override fun allow(packageName: String) {
-                    try { builder.addAllowedApplication(packageName) } catch (e: Throwable) {
-                        Log.e(TAG, "Failed to allow an app: ${e.javaClass.simpleName}")
-                    }
-                }
-
-                override fun disallow(packageName: String) {
-                    try { builder.addDisallowedApplication(packageName) } catch (e: Throwable) {
-                        Log.e(TAG, "Failed to disallow an app: ${e.javaClass.simpleName}")
-                    }
-                }
-            },
+        val apps = appRouting(
             splitType,
-            splitApps?.toList() ?: emptyList(),
+            intent?.getStringArrayExtra(EXTRA_SPLIT_APPS).orEmpty().toList(),
             packageName,
+            uidOf = {
+                try { packageManager.getApplicationInfo(it, 0).uid }
+                catch (_: PackageManager.NameNotFoundException) { null }
+            },
         )
-        if (appRoutingOutcome == AppRoutingOutcome.WhitelistFellBack) {
+        if (splitType.isWhitelist() && !apps.onlyListed) {
             Log.w(TAG, "Whitelist holds no installed app; routing every app but this one")
         }
+        val dns = intent?.getStringExtra(EXTRA_DNS)
+        return TunnelInterface(
+            addresses = intent?.getStringArrayExtra(EXTRA_ADDRESSES)?.toList() ?: listOf("10.0.0.2/32"),
+            routes = intent?.getStringArrayExtra(EXTRA_ROUTES)?.toList() ?: listOf("0.0.0.0/0"),
+            dnsServers = if (dns.isNullOrBlank()) listOf("1.1.1.1", "1.0.0.1") else listOf(dns),
+            mtu = intent?.getIntExtra(EXTRA_MTU, 1420) ?: 1420,
+            apps = apps,
+        )
+    }
 
-        val dnsFromIntent = intent?.getStringExtra(EXTRA_DNS)
-        try {
-            if (!dnsFromIntent.isNullOrBlank()) {
-                builder.addDnsServer(dnsFromIntent)
-            } else {
-                builder.addDnsServer("1.1.1.1"); builder.addDnsServer("1.0.0.1")
-            }
-        } catch (_: Throwable) {}
-
-        // A family with no route here is blocked by Android; allowFamily
-        // would let it bypass the tunnel instead.
-        for (addr in addresses) {
-            val (ip, prefix) = splitCidr(addr) ?: continue
-            try { builder.addAddress(ip, prefix) } catch (e: Throwable) {
-                Log.e(TAG, "addAddress $addr failed: ${e.message}")
-            }
+    private fun establishTunnel(intent: Intent?): Int {
+        val wanted = wantedInterface(intent)
+        val engineEnded = intent?.getBooleanExtra(EXTRA_ENGINE_ENDED, false) == true
+        heldSession.descriptorFor(wanted, engineEnded)?.let { standing ->
+            Log.i(TAG, "The held interface serves the next session")
+            return holdSession(intent, SessionKind.Tunnel, standing, wanted)
         }
-        for (route in routes) {
-            val (ip, prefix) = splitCidr(route) ?: continue
-            try { builder.addRoute(ip, prefix) } catch (e: Throwable) {
-                Log.e(TAG, "addRoute $route failed: ${e.message}")
-            }
-        }
-
         return try {
             // fdsan: keep the PFD (no detachFd) - Java retains ownership; Go
             // dup()s the raw fd and closes only its copy; ServiceSession closes
             // the original.
-            val pfd = builder.establish()
+            val pfd = builderFor(wanted).establish()
             if (pfd == null) {
                 releaseHeldSession()
                 sendStartError(intent, "TUN_ERROR", "establish() returned null")
                 stopWithoutSession()
                 Service.START_NOT_STICKY
             } else {
-                holdSession(intent, SessionKind.Tunnel, pfd)
+                holdSession(intent, SessionKind.Tunnel, pfd, wanted)
             }
         } catch (t: Throwable) {
             releaseHeldSession()
@@ -886,10 +846,51 @@ class GlitchVpnService : VpnService() {
         }
     }
 
-    private fun holdSession(intent: Intent?, kind: SessionKind, pfd: ParcelFileDescriptor?): Int {
+    private fun builderFor(wanted: TunnelInterface): Builder {
+        val builder = Builder()
+        // The system's VPN settings show the session name.
+        builder.setSession(texts?.title?.ifBlank { null } ?: appLabel())
+        builder.setMtu(wanted.mtu)
+
+        for (app in wanted.apps.uids.keys) {
+            try {
+                if (wanted.apps.onlyListed) builder.addAllowedApplication(app)
+                else builder.addDisallowedApplication(app)
+            } catch (e: Throwable) {
+                Log.e(TAG, "Failed to set the route of an app: ${e.javaClass.simpleName}")
+            }
+        }
+
+        for (server in wanted.dnsServers) {
+            try { builder.addDnsServer(server) } catch (_: Throwable) {}
+        }
+
+        // A family with no route here is blocked by Android; allowFamily
+        // would let it bypass the tunnel instead.
+        for (addr in wanted.addresses) {
+            val (ip, prefix) = splitCidr(addr) ?: continue
+            try { builder.addAddress(ip, prefix) } catch (e: Throwable) {
+                Log.e(TAG, "addAddress $addr failed: ${e.message}")
+            }
+        }
+        for (route in wanted.routes) {
+            val (ip, prefix) = splitCidr(route) ?: continue
+            try { builder.addRoute(ip, prefix) } catch (e: Throwable) {
+                Log.e(TAG, "addRoute $route failed: ${e.message}")
+            }
+        }
+        return builder
+    }
+
+    private fun holdSession(
+        intent: Intent?,
+        kind: SessionKind,
+        pfd: ParcelFileDescriptor? = null,
+        builtFrom: TunnelInterface? = null,
+    ): Int {
         val fd = pfd?.fd
         if (heldSession.kind != kind) stopFollowingDefaultNetwork()
-        heldSession.hold(kind, pfd)
+        heldSession.hold(kind, pfd, builtFrom)
         finalized = false
         sessionStartedAtMs = SystemClock.elapsedRealtime()
         startTrafficCount()
@@ -929,8 +930,8 @@ class GlitchVpnService : VpnService() {
         val registration = networkFollowRegistration(kind, Build.VERSION.SDK_INT)
         if (registration == NetworkFollowRegistration.Unavailable) return
         if (defaultNetworkCallback != null) {
-            // establish() replaced the interface and dropped the underlying
-            // networks set on the previous one. One callback stays registered.
+            // An interface just established has no underlying networks set. One
+            // callback stays registered.
             networkFollow?.engineReplaced()
             applyUnderlyingNetworks(followedNetwork?.let { arrayOf(it) })
             return
@@ -1211,6 +1212,7 @@ class GlitchVpnService : VpnService() {
     override fun onRevoke() {
         // Binder thread. The session Android revoked is the one current now,
         // not the one current when the post runs: a new tunnel may have started.
+        heldSession.interfaceRevoked()
         val session = sessions.current
         mainHandler.post { disconnectForRevoke(session) }
     }

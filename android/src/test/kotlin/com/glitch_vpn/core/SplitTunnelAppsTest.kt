@@ -2,98 +2,62 @@ package com.glitch_vpn.core
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNotEquals
 
 internal class SplitTunnelAppsTest {
     private val own = "app.example.own"
+    private val installed = mapOf(own to 10_001, "a" to 10_002, "b" to 10_003)
 
-    /** Android takes an absent package without adding a rule, and refuses to mix the two lists. */
-    private class FakeTarget(private val installed: Set<String>) : AppRoutingTarget {
-        val allowed = mutableListOf<String>()
-        val disallowed = mutableListOf<String>()
-        private var allowCalled = false
-        private var disallowCalled = false
+    private fun routingOf(splitType: String?, vararg apps: String, uids: Map<String, Int> = installed) =
+        appRouting(splitType, apps.toList(), own, uids::get)
 
-        override fun isInstalled(packageName: String) = packageName in installed
-
-        override fun allow(packageName: String) {
-            if (disallowCalled) throw UnsupportedOperationException()
-            allowCalled = true
-            if (packageName in installed) allowed += packageName
-        }
-
-        override fun disallow(packageName: String) {
-            if (allowCalled) throw UnsupportedOperationException()
-            disallowCalled = true
-            if (packageName in installed) disallowed += packageName
-        }
-    }
+    private val everyAppButThisOne = AppRouting(onlyListed = false, mapOf(own to 10_001))
 
     @Test
     fun whitelistNeverAddsTheOwnPackage() {
-        val target = FakeTarget(setOf(own, "a"))
-        val outcome = applyAppRouting(target, "whitelist", listOf(own, "a"), own)
-        assertEquals(AppRoutingOutcome.Whitelist, outcome)
-        assertEquals(listOf("a"), target.allowed)
-        assertEquals(emptyList(), target.disallowed)
+        assertEquals(AppRouting(onlyListed = true, mapOf("a" to 10_002)), routingOf("whitelist", own, "a"))
     }
 
     @Test
-    fun whitelistOfOnlyTheOwnPackageFallsBack() {
-        val target = FakeTarget(setOf(own))
-        val outcome = applyAppRouting(target, "whitelist", listOf(own), own)
-        assertEquals(AppRoutingOutcome.WhitelistFellBack, outcome)
-        assertEquals(emptyList(), target.allowed)
-        assertEquals(listOf(own), target.disallowed)
-    }
-
-    @Test
-    fun whitelistWithNoInstalledAppFallsBackToExcludingTheOwnPackage() {
-        val target = FakeTarget(setOf(own))
-        val outcome = applyAppRouting(target, "whitelist", listOf("gone", "absent"), own)
-        assertEquals(AppRoutingOutcome.WhitelistFellBack, outcome)
-        assertEquals(emptyList(), target.allowed)
-        assertEquals(listOf(own), target.disallowed)
-    }
-
-    @Test
-    fun emptyWhitelistFallsBack() {
-        val target = FakeTarget(setOf(own))
-        val outcome = applyAppRouting(target, "whitelist", emptyList(), own)
-        assertEquals(AppRoutingOutcome.WhitelistFellBack, outcome)
-        assertEquals(listOf(own), target.disallowed)
+    fun whitelistWithNoOtherInstalledAppFallsBackToExcludingTheOwnPackage() {
+        assertEquals(everyAppButThisOne, routingOf("whitelist"))
+        assertEquals(everyAppButThisOne, routingOf("whitelist", own))
+        assertEquals(everyAppButThisOne, routingOf("whitelist", "gone", "absent"))
     }
 
     @Test
     fun whitelistWithSomeInstalledAppsKeepsThemAndSkipsTheAbsent() {
-        val target = FakeTarget(setOf(own, "a", "b"))
-        val outcome = applyAppRouting(target, "WhiteList", listOf("a", "gone", "b"), own)
-        assertEquals(AppRoutingOutcome.Whitelist, outcome)
-        assertEquals(listOf("a", "b"), target.allowed)
-        assertEquals(emptyList(), target.disallowed)
+        assertEquals(
+            AppRouting(onlyListed = true, mapOf("a" to 10_002, "b" to 10_003)),
+            routingOf("WhiteList", "a", "gone", "b"),
+        )
     }
 
     @Test
     fun blacklistExcludesTheOwnPackageAndTheListed() {
-        val target = FakeTarget(setOf(own, "a", "b"))
-        val outcome = applyAppRouting(target, "blacklist", listOf("a", own, "b"), own)
-        assertEquals(AppRoutingOutcome.Blacklist, outcome)
-        assertEquals(emptyList(), target.allowed)
-        assertEquals(listOf(own, "a", "b"), target.disallowed)
+        assertEquals(
+            AppRouting(onlyListed = false, mapOf(own to 10_001, "a" to 10_002, "gone" to null)),
+            routingOf("blacklist", "a", own, "gone"),
+        )
     }
 
     @Test
     fun noSplitTunnelExcludesTheOwnPackage() {
-        val target = FakeTarget(setOf(own))
-        val outcome = applyAppRouting(target, null, emptyList(), own)
-        assertEquals(AppRoutingOutcome.Blacklist, outcome)
-        assertEquals(listOf(own), target.disallowed)
+        assertEquals(everyAppButThisOne, routingOf(null))
+        assertEquals(everyAppButThisOne, routingOf("blacklist"))
+        assertEquals(everyAppButThisOne, routingOf(null, "a"))
     }
 
     @Test
-    fun whitelistOfAbsentAppsNeverPassesThemToTheBuilder() {
-        val target = FakeTarget(setOf(own))
-        applyAppRouting(target, "whitelist", listOf("gone"), own)
-        assertEquals(emptyList(), target.allowed)
-        assertEquals(listOf(own), target.disallowed)
+    fun theOrderOfTheListIsNoDifference() {
+        assertEquals(routingOf("blacklist", "a", "b"), routingOf("blacklist", "b", "a", "b"))
+    }
+
+    @Test
+    fun anAppInstalledAgainIsADifference() {
+        val again = installed + ("a" to 10_009)
+        assertNotEquals(routingOf("blacklist", "a"), routingOf("blacklist", "a", uids = again))
+        assertNotEquals(routingOf("whitelist", "a"), routingOf("whitelist", "a", uids = again))
+        assertNotEquals(routingOf("blacklist", "a"), routingOf("blacklist", "a", uids = installed - "a"))
     }
 }

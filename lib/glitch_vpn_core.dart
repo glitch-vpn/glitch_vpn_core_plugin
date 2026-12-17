@@ -653,6 +653,9 @@ class GlitchVpnCore {
   // can an error.
   static bool _stopReportOwed = false;
 
+  // The replaced engine's stop reported with its TUN reader possibly left.
+  static bool _replacedTunOpen = false;
+
   static int _errorsHeard = 0;
 
   // The Windows service holds the traffic until the new session is up. The
@@ -1621,7 +1624,12 @@ class GlitchVpnCore {
   }
 
   static Future<int> _prepareTunnel(Map<String, Object?> args) async {
-    final fd = await _openServiceSession('prepareTunnel', args);
+    final fd = await _openServiceSession('prepareTunnel', {
+      ...args,
+      // An engine still stopping reads the held interface, so the next one
+      // cannot take it over.
+      'engineEnded': !_stopReportOwed && !_replacedTunOpen,
+    });
     if (fd == null || fd == -1) {
       throw _refuse('PREPARE_TUNNEL_FAILED', 'prepareTunnel failed');
     }
@@ -1699,6 +1707,7 @@ class GlitchVpnCore {
   /// service keeps the session's interface and its foreground.
   static Future<void> _stopReplacedEngine() async {
     _replacing = true;
+    _replacedTunOpen = false;
     VpnStatusChannel.instance.emit(VpnStatus.connecting);
     _resetSessionChannels();
     await _showNotificationPhase('replacing');
@@ -2822,6 +2831,10 @@ class GlitchVpnCore {
     GlitchVpnCoreFfiEventCode.ipEvent,
   };
 
+  // How the core ends its `disconnected` when a stop did not wait for its TUN
+  // to close.
+  static const _tunStillOpen = ': TUN still open';
+
   static Future<void> _onCoreEvent(int code, Object? msg) async {
     final ev = GlitchVpnCoreFfiEventCode.fromCode(code);
     // Events of the ended process can still be on their way. One that says
@@ -2837,6 +2850,7 @@ class GlitchVpnCore {
     if (_replacing && _sessionEvents.contains(ev)) {
       if (ev == GlitchVpnCoreFfiEventCode.engineDisconnected) {
         _stopReportOwed = false;
+        _replacedTunOpen = '$msg'.endsWith(_tunStillOpen);
         _endReplacedStop();
       }
       return;

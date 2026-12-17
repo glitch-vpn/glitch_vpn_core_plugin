@@ -1,50 +1,34 @@
 package com.glitch_vpn.core
 
 /**
- * The per-app calls of VpnService.Builder. Android accepts a package that is not installed
- * without adding any rule for it, so installation is asked separately.
+ * The apps a tunnel is for: the listed ones only when [onlyListed], otherwise
+ * every app but the listed ones. A builder takes either kind, never both.
+ *
+ * Android turns packages into uids once, when the interface is established. The
+ * uid beside each package, null for one this app does not see, makes an app
+ * installed since then a different value.
  */
-internal interface AppRoutingTarget {
-    fun isInstalled(packageName: String): Boolean
-    fun allow(packageName: String)
-    fun disallow(packageName: String)
-}
-
-internal enum class AppRoutingOutcome {
-    /** Only the listed apps that are installed go through the tunnel. */
-    Whitelist,
-
-    /** Every app but the excluded ones goes through the tunnel. */
-    Blacklist,
-
-    /** A whitelist named no installed app; every app but this one goes through the tunnel. */
-    WhitelistFellBack,
-}
+internal data class AppRouting(val onlyListed: Boolean, val uids: Map<String, Int?>)
 
 /**
- * Applies the split-tunnel choice so that this process never enters its own tun, where the
- * engine's connection to its server would loop. A whitelist that adds no app leaves the tun
- * with no app rule, so it falls back to excluding this package. A builder takes either
- * allowed or disallowed apps, never both.
+ * The split-tunnel choice, made so that this process never enters its own tun, where the
+ * engine's connection to its server would loop. Android accepts a package that is not
+ * installed without adding any rule for it, and a whitelist that adds no app leaves the tun
+ * with no app rule, so such a whitelist falls back to excluding this package.
  */
-internal fun applyAppRouting(
-    target: AppRoutingTarget,
+internal fun appRouting(
     splitType: String?,
     apps: List<String>,
     ownPackage: String,
-): AppRoutingOutcome {
-    if (splitType?.lowercase() == "whitelist") {
-        val installed = apps.filter { it != ownPackage && target.isInstalled(it) }
-        if (installed.isNotEmpty()) {
-            installed.forEach { target.allow(it) }
-            return AppRoutingOutcome.Whitelist
-        }
-        target.disallow(ownPackage)
-        return AppRoutingOutcome.WhitelistFellBack
+    uidOf: (packageName: String) -> Int?,
+): AppRouting {
+    val others = apps.filter { it != ownPackage }
+    if (splitType.isWhitelist()) {
+        val installed = others.associateWith(uidOf).filterValues { it != null }
+        if (installed.isNotEmpty()) return AppRouting(onlyListed = true, installed)
     }
-    target.disallow(ownPackage)
-    if (splitType?.lowercase() == "blacklist") {
-        apps.filter { it != ownPackage }.forEach { target.disallow(it) }
-    }
-    return AppRoutingOutcome.Blacklist
+    val excluded = if (splitType?.lowercase() == "blacklist") others else emptyList()
+    return AppRouting(onlyListed = false, (listOf(ownPackage) + excluded).associateWith(uidOf))
 }
+
+internal fun String?.isWhitelist() = this?.lowercase() == "whitelist"

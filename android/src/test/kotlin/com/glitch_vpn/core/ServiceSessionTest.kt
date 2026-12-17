@@ -6,6 +6,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 internal class ServiceSessionTest {
@@ -21,7 +22,7 @@ internal class ServiceSessionTest {
 
     @Test
     fun bothKindsHoldTheForegroundSessionUntilReleased() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         assertFalse(session.held)
         for (kind in SessionKind.entries) {
             session.hold(kind)
@@ -40,7 +41,7 @@ internal class ServiceSessionTest {
 
     @Test
     fun aTunnelKeepsItsInterfaceUntilTheNextOneStands() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         val first = Interface()
         val second = Interface()
         session.hold(SessionKind.Tunnel, first)
@@ -58,9 +59,74 @@ internal class ServiceSessionTest {
         assertEquals(1, second.closes)
     }
 
+    private val built = TunnelInterface(
+        addresses = listOf("10.0.0.2/32", "fdfe::2/128"),
+        routes = listOf("0.0.0.0/0", "::/0"),
+        dnsServers = listOf("1.1.1.1"),
+        mtu = 1420,
+        apps = AppRouting(onlyListed = false, mapOf("app.example.own" to 10_001)),
+    )
+
+    @Test
+    fun theHeldInterfaceServesTheNextSessionBuiltFromTheSame() {
+        val session = ServiceSession<Interface>()
+        val tunnel = Interface()
+        session.hold(SessionKind.Tunnel, tunnel, built)
+        repeat(2) {
+            session.beginReplace()
+            val standing = session.descriptorFor(built.copy(), engineEnded = true)
+            assertSame(tunnel, standing)
+            session.hold(SessionKind.Tunnel, standing, built)
+            assertFalse(session.replacing)
+            assertEquals(0, tunnel.closes)
+        }
+        session.release()
+        assertEquals(1, tunnel.closes)
+    }
+
+    @Test
+    fun anyDifferenceInWhatItIsBuiltFromNeedsAnotherInterface() {
+        val session = ServiceSession<Interface>()
+        session.hold(SessionKind.Tunnel, Interface(), built)
+        session.beginReplace()
+        for (other in listOf(
+            built.copy(addresses = listOf("10.0.0.2/32")),
+            built.copy(routes = listOf("0.0.0.0/0")),
+            built.copy(dnsServers = listOf("9.9.9.9")),
+            built.copy(mtu = 1280),
+            built.copy(apps = built.apps.copy(onlyListed = true)),
+            built.copy(apps = built.apps.copy(uids = built.apps.uids + ("a" to 10_002))),
+        )) {
+            assertNull(session.descriptorFor(other, engineEnded = true))
+        }
+    }
+
+    @Test
+    fun theHeldInterfaceIsNotHandedOnOutsideAReplace() {
+        val session = ServiceSession<Interface>()
+        assertNull(session.descriptorFor(built, engineEnded = true))
+        session.hold(SessionKind.Tunnel, Interface(), built)
+        assertNull(session.descriptorFor(built, engineEnded = true))
+    }
+
+    @Test
+    fun anInterfaceAnEngineStillReadsOrAndroidHasRevokedIsNotHandedOn() {
+        val session = ServiceSession<Interface>()
+        session.hold(SessionKind.Tunnel, Interface(), built)
+        session.beginReplace()
+        assertNull(session.descriptorFor(built, engineEnded = false))
+        session.interfaceRevoked()
+        assertNull(session.descriptorFor(built, engineEnded = true))
+
+        val next = Interface()
+        session.hold(SessionKind.Tunnel, next, built)
+        session.beginReplace()
+        assertSame(next, session.descriptorFor(built, engineEnded = true))
+    }
+
     @Test
     fun aProxyLetsTheTunnelsInterfaceGoOnceItsEngineHasStarted() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         val tunnel = Interface()
         session.hold(SessionKind.Tunnel, tunnel)
         session.beginReplace()
@@ -76,7 +142,7 @@ internal class ServiceSessionTest {
 
     @Test
     fun aProxyThatDoesNotStartLetsTheTunnelsInterfaceGoAtItsEnd() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         val tunnel = Interface()
         session.hold(SessionKind.Tunnel, tunnel)
         session.hold(SessionKind.Proxy)
@@ -88,7 +154,7 @@ internal class ServiceSessionTest {
 
     @Test
     fun aTunnelTakesOverTheInterfaceAProxyStillHeld() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         val first = Interface()
         val second = Interface()
         session.hold(SessionKind.Tunnel, first)
@@ -101,7 +167,7 @@ internal class ServiceSessionTest {
 
     @Test
     fun aReplaceThatEndsWithNoNewSessionLetsTheInterfaceGo() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         val tunnel = Interface()
         session.hold(SessionKind.Tunnel, tunnel)
         session.beginReplace()
@@ -114,7 +180,7 @@ internal class ServiceSessionTest {
     @Test
     fun aCloseThatFailsIsToldAndNotTriedAgain() {
         val failures = mutableListOf<Throwable>()
-        val session = ServiceSession { failures += it }
+        val session = ServiceSession<Closeable> { failures += it }
         session.hold(SessionKind.Tunnel, Closeable { throw IOException("x") })
         session.release()
         session.release()
@@ -124,7 +190,7 @@ internal class ServiceSessionTest {
 
     @Test
     fun revokeStillAppliesToTheTunnelAfterReplacingAProxy() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel)
         assertTrue(session.shouldHandleRevoke())
         session.hold(SessionKind.Proxy)
@@ -135,7 +201,7 @@ internal class ServiceSessionTest {
 
     @Test
     fun anEmptyTrafficReadCanReleaseAnEndedOrAbandonedProxy() {
-        val session = ServiceSession()
+        val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel)
         assertFalse(session.shouldFinalizeProxy("", true, false, 61_000))
         assertFalse(session.shouldFinalizeProxy("", false, false, 61_000))

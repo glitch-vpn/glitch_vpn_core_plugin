@@ -34,6 +34,7 @@ class _Device {
   int session = 0;
   int startResult = 0;
   String? tunnelRefusal;
+  Object? engineEnded;
   Completer<void>? preparing;
   Completer<void>? starting;
 
@@ -43,6 +44,7 @@ class _Device {
     switch (call.method) {
       case 'prepareTunnel' || 'startProxySession':
         steps.add(call.method);
+        engineEnded = args['engineEnded'];
         await preparing?.future;
         if (tunnelRefusal != null) {
           throw PlatformException(code: tunnelRefusal!);
@@ -199,6 +201,7 @@ void main() {
         'prepareTunnel',
         'start ${to.name} on 102',
       ]);
+      expect(device.engineEnded, isTrue);
       expect(statuses, [VpnStatus.connecting, VpnStatus.connected]);
     });
   }
@@ -294,6 +297,22 @@ void main() {
       expect(statuses, [VpnStatus.connecting, VpnStatus.connected]);
     });
 
+    test('that leaves its TUN open gives the next one another', () async {
+      await sessionUp(VpnEngine.xray);
+      for (final (report, ended) in [
+        ('[Xray] Disconnected: TUN still open', false),
+        ('[Xray] Disconnected', true),
+      ]) {
+        final replacing = connect(VpnEngine.xray, replace: true);
+        await turns();
+        device.engine = '';
+        await event(504, report);
+        await replacing;
+        await engineUp();
+        expect(device.engineEnded, ended, reason: report);
+      }
+    });
+
     testWidgets('that outlasts the wait does not end the new one', (
       tester,
     ) async {
@@ -311,6 +330,7 @@ void main() {
       }
       expect(replaced, isTrue);
       expect(device.steps.last, 'start xray on 102');
+      expect(device.engineEnded, isFalse);
       await event(500);
       await event(504);
       await event(501);

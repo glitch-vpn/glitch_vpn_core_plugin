@@ -230,7 +230,7 @@ internal class SystemStartSessionTest {
         )
         for (reason in reasons) {
             for (kind in SessionKind.entries) {
-                val held = ServiceSession()
+                val held = ServiceSession<java.io.Closeable>()
                 val session = SystemStartSession()
                 assertEquals(SystemStartArrival.Begin, session.onStart(reason, held.held))
                 assertEquals(reason, session.readReason())

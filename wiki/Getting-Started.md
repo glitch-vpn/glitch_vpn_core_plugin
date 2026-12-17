@@ -107,8 +107,16 @@ The order, all of it under the lock that serialises connects and disconnects:
    The old engine stops and its stop is awaited, for 15 seconds at most. It
    closes its own copy of the TUN descriptor. The service's descriptor stays
    open with nobody reading it, so what enters the tunnel waits or is dropped.
-3. Android establishes the new interface over the held one, and only then closes
-   the old descriptor. For a proxy there is no new interface, and the old
+3. On Android the new engine takes over the held interface when the new session
+   needs the same one: the same addresses, routes, DNS address, MTU and split
+   tunnel. It answers what the apps have sent since the old engine stopped.
+   A TCP connection the old engine carried is reset, by its stop or at the
+   app's next packet, and the app opens it again. A session that needs another
+   interface (`disableIPv6`, the split tunnel's apps, `dnsAddress`, the config's
+   `tunMtu` differ, or an app in the split tunnel was installed since) has it
+   established over the held one, and only then the old descriptor closes. So
+   does one whose old engine has not ended in step 2, as that engine still reads
+   the held interface. For a proxy there is no new interface, and the old
    descriptor stays open.
 4. The new engine starts. The core's events from step 1 to here are the old
    session's and are dropped. When the old engine has not ended in step 2, they

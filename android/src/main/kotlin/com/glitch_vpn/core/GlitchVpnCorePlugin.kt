@@ -262,6 +262,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     mtu = call.argument<Int>("mtu"),
                     splitType = call.argument<String>("splitType"),
                     splitApps = call.argument<List<String>>("splitApps")?.toTypedArray(),
+                    engineEnded = call.argument<Boolean>(GlitchVpnService.EXTRA_ENGINE_ENDED) == true,
                     texts = texts,
                     systemStartAttempt = call.argument<Number>(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT)?.toLong(),
                 )
@@ -651,6 +652,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             if (tunnel.mtu != null) putExtra(GlitchVpnService.EXTRA_MTU, tunnel.mtu)
             if (!tunnel.splitType.isNullOrBlank()) putExtra(GlitchVpnService.EXTRA_SPLIT_TYPE, tunnel.splitType)
             if (tunnel.splitApps != null) putExtra(GlitchVpnService.EXTRA_SPLIT_APPS, tunnel.splitApps)
+            putExtra(GlitchVpnService.EXTRA_ENGINE_ENDED, tunnel.engineEnded)
             putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, tunnel.texts.toBundle())
             tunnel.systemStartAttempt?.let { putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, it) }
         }
@@ -750,6 +752,7 @@ private class TunnelRequest(
     val mtu: Int?,
     val splitType: String?,
     val splitApps: Array<String>?,
+    val engineEnded: Boolean,
     val texts: NotificationTexts,
     val systemStartAttempt: Long?,
 )
