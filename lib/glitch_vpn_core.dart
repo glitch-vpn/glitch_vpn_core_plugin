@@ -1415,8 +1415,8 @@ class GlitchVpnCore {
     _coreUsesService = false;
     _proxySession = false;
     _coreSettings.clear();
-    _standingInterface = null;
     _sessionChanges.clear();
+    _openSessionChange = null;
     _sessionChangeStopped = false;
     sessionChangeAnswerLimit = const Duration(seconds: 3);
   }
@@ -1700,14 +1700,6 @@ class GlitchVpnCore {
     }
   }
 
-  static bool _sameStrings(List<String> a, List<String> b) {
-    if (a.length != b.length) return false;
-    for (var i = 0; i < a.length; i++) {
-      if (a[i] != b[i]) return false;
-    }
-    return true;
-  }
-
   static Future<int?> _openServiceSession(
     String method,
     Map<String, Object?> args,
@@ -1831,7 +1823,8 @@ class GlitchVpnCore {
       _stopReportOwed |= _runningEngine().isNotEmpty;
     }
     _replacedStop = null;
-    _forgetTunnel();
+    _cancelSessionChanges();
+    _activeTunnel = null;
     _giveUpReplaceIfDisconnectAsked();
   }
 
@@ -1879,13 +1872,9 @@ class GlitchVpnCore {
   static Duration sessionChangeAnswerLimit = const Duration(seconds: 3);
 
   static final List<_SessionChange> _sessionChanges = [];
+  static ({String engine, String from, _SessionChange? ticket})?
+  _openSessionChange;
   static bool _sessionChangeStopped = false;
-  static _TunnelSpec? _standingInterface;
-
-  static void _forgetTunnel() {
-    _activeTunnel = null;
-    _standingInterface = null;
-  }
 
   /// Asks the core to change the session under the standing tunnel. Null is
   /// today's replace: no capability, a proxy, an Android interface that would
@@ -1898,12 +1887,20 @@ class GlitchVpnCore {
   }) async {
     if (proxy || _proxySession) return null;
     if (!(await _capabilities()).features.contains('sessionSwap')) return null;
-    if (_isAndroid) {
-      final standing = _standingInterface;
-      if (standing == null || !standing.same(wanted)) return null;
-      // The service resolves the list to uids. An app installed or installed
-      // again since the interface was built is a different interface.
-      if (!await _tunnelStillStands(wanted)) return null;
+    // The service owns the interface and resolves package UIDs, also on reattach.
+    if (_isAndroid && !await _tunnelStillStands(wanted)) return null;
+    // Without the opening event, the two same-engine requests are indistinguishable.
+    if (_sessionChanges.any(
+      (change) =>
+          change.engine == engine &&
+          change.serviceUnanswered &&
+          change != _openSessionChange?.ticket,
+    )) {
+      throw PlatformException(
+        code: _swapUnanswered,
+        message:
+            'the service has not reported whether the earlier change began',
+      );
     }
     final change = _SessionChange(engine);
     _sessionChangeStopped = false;
@@ -1936,10 +1933,11 @@ class GlitchVpnCore {
       final gone = _goneServices;
       final running = await _askRunningEngine();
       if (!change.done.isCompleted &&
-          (_goneServices != gone || running == null || running.isEmpty)) {
-        _sessionChanges.remove(change);
+          (_goneServices != gone || running == '')) {
         if (VpnStatusChannel.instance.value.status != VpnStatus.error) {
           await _endSessionOfStoppedService();
+        } else {
+          _cancelSessionChanges(serviceGone: true);
         }
         throw PlatformException(
           code: 'SERVICE_NOT_RUNNING',
@@ -1950,7 +1948,9 @@ class GlitchVpnCore {
         try {
           await change.done.future.timeout(sessionChangeAnswerLimit);
         } on TimeoutException {
-          _sessionChanges.remove(change);
+          if (change == _openSessionChange?.ticket) {
+            _sessionChanges.remove(change);
+          }
           throw PlatformException(
             code: _swapUnanswered,
             message: 'the service did not answer the change',
@@ -1992,37 +1992,38 @@ class GlitchVpnCore {
     }
   }
 
-  static void _cancelSessionChanges() {
+  static void _cancelSessionChanges({
+    bool serviceGone = false,
+    String? failureText,
+  }) {
     _sessionChangeStopped = true;
+    _openSessionChange = null;
     for (final change in _sessionChanges) {
-      change.cancelled = true;
-      if (!change.done.isCompleted) change.done.complete();
-    }
-    _sessionChanges.clear();
-  }
-
-  static void _markSessionChangesGone() {
-    _sessionChangeStopped = true;
-    for (final change in _sessionChanges) {
-      change.serviceGone = true;
-      if (!change.done.isCompleted) change.done.complete();
+      change.cancelled = !serviceGone && failureText == null;
+      change.serviceGone = serviceGone;
+      change.failureText = failureText;
+      change.done.complete();
     }
     _sessionChanges.clear();
   }
 
   static void _settleSessionChange(
-    String engine, {
+    VpnSessionChange event, {
     bool superseded = false,
     String? failureText,
   }) {
-    final index = _sessionChanges.indexWhere(
-      (change) => change.engine == engine && !change.done.isCompleted,
-    );
-    if (index < 0) return;
-    final change = _sessionChanges.removeAt(index);
+    final open = _openSessionChange;
+    if (open == null ||
+        open.engine != event.engine ||
+        open.from != event.from) {
+      return;
+    }
+    _openSessionChange = null;
+    final change = open.ticket;
+    if (change == null || !_sessionChanges.remove(change)) return;
     change.superseded = superseded;
     change.failureText = failureText;
-    if (!change.done.isCompleted) change.done.complete();
+    change.done.complete();
   }
 
   static void _applySessionChange(String raw) {
@@ -2034,6 +2035,14 @@ class GlitchVpnCore {
         VpnStatusChannel.instance.value.status == VpnStatus.connected;
     switch (change.phase) {
       case 'switching':
+        // A replayed or timed-out change still owns its end of the pair.
+        _openSessionChange ??= (
+          engine: change.engine,
+          from: change.from,
+          ticket: _sessionChanges
+              .where((ticket) => ticket.engine == change.engine)
+              .firstOrNull,
+        );
         if (connected) {
           VpnStatusChannel.instance.emit(
             VpnStatus.connected,
@@ -2050,7 +2059,7 @@ class GlitchVpnCore {
             clearSwitching: true,
           );
         }
-        _settleSessionChange(change.engine);
+        _settleSessionChange(change);
         break;
       case 'failed':
         if (connected) {
@@ -2060,7 +2069,7 @@ class GlitchVpnCore {
           );
         }
         _settleSessionChange(
-          change.engine,
+          change,
           superseded: change.reason == 'superseded',
           failureText: change.reason == 'superseded'
               ? null
@@ -2095,8 +2104,9 @@ class GlitchVpnCore {
         VpnStatusChannel.instance.value.status == VpnStatus.connecting) {
       _emitStepFailure('connect', failure);
     }
+    _cancelSessionChanges();
     await _stopSessionSilently();
-    _forgetTunnel();
+    _activeTunnel = null;
     _resetSessionChannels();
     if (cancelled) VpnStatusChannel.instance.emit(VpnStatus.disconnected);
   }
@@ -2149,6 +2159,8 @@ class GlitchVpnCore {
   ///   place before it ended. The later call's result is the session's.
   /// - `SWAP_UNANSWERED`: the Windows service did not answer a change and the
   ///   engine that was up is still up. The status stays `connected`.
+  ///   A retry for the same engine returns this code until the earlier change
+  ///   reports `switching` or the session ends.
   /// - Android's code from preparing the tunnel (`DENIED`,
   ///   `CONSENT_CLOSED_AT_ONCE`, `NOTIFICATIONS_DENIED`, `TUN_ERROR`, ...);
   ///   the status reason names it. `CONSENT_CLOSED_AT_ONCE` is the consent
@@ -2300,8 +2312,9 @@ class GlitchVpnCore {
         );
         _stopReportOwed |= currentStatus == VpnStatus.disconnecting;
         _replacing = _stopReportOwed;
+        _cancelSessionChanges();
         await _stopSessionSilently();
-        _forgetTunnel();
+        _activeTunnel = null;
         _clearStopPending();
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
         // Let listeners react to the forced disconnected state.
@@ -2526,8 +2539,9 @@ class GlitchVpnCore {
   }
 
   static Future<void> _endSessionOfStoppedService() async {
+    _cancelSessionChanges(serviceGone: true);
     _clearStopPending();
-    _forgetTunnel();
+    _activeTunnel = null;
     VpnStatusChannel.instance.emit(
       VpnStatus.error,
       reason: _serviceStoppedReason,
@@ -2985,7 +2999,6 @@ class GlitchVpnCore {
         'splitType': spec.splitType,
         'splitApps': spec.apps,
       });
-      _standingInterface = spec;
     }
 
     Future<int> start() =>
@@ -3114,7 +3127,6 @@ class GlitchVpnCore {
         'splitType': spec.splitType,
         'splitApps': spec.apps,
       });
-      _standingInterface = spec;
     }
 
     Future<int> start() =>
@@ -3210,7 +3222,8 @@ class GlitchVpnCore {
     if (VpnStatusChannel.instance.value.status != VpnStatus.disconnecting) {
       return;
     }
-    _forgetTunnel();
+    _cancelSessionChanges();
+    _activeTunnel = null;
     _resetSessionChannels();
     _clearStopPending();
     VpnStatusChannel.instance.emit(VpnStatus.disconnected);
@@ -3259,9 +3272,10 @@ class GlitchVpnCore {
 
       // No report of the stop's end will arrive to do the cleanup.
       if (!_askEngineStop()) {
+        _cancelSessionChanges();
         _clearStopPending();
         await _stopSessionSilently();
-        _forgetTunnel();
+        _activeTunnel = null;
         _resetSessionChannels();
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
       }
@@ -3396,13 +3410,14 @@ class GlitchVpnCore {
         break;
 
       case GlitchVpnCoreFfiEventCode.engineConflictOtherCore:
+        _cancelSessionChanges(failureText: reason ?? 'core conflict');
         _clearStopPending();
         VpnStatusChannel.instance.emit(
           VpnStatus.error,
           reason: reason ?? 'core conflict',
         );
         await _stopSessionSilently();
-        _forgetTunnel();
+        _activeTunnel = null;
         _resetSessionChannels();
         break;
 
@@ -3425,12 +3440,12 @@ class GlitchVpnCore {
         _clearStopPending();
         if (VpnStatusChannel.instance.value.status == VpnStatus.error) {
           await _stopSessionSilently();
-          _forgetTunnel();
+          _activeTunnel = null;
           _resetSessionChannels();
           break;
         }
         await _stopSessionSilently();
-        _forgetTunnel();
+        _activeTunnel = null;
         _resetSessionChannels();
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
         break;
@@ -3444,7 +3459,7 @@ class GlitchVpnCore {
 
       case GlitchVpnCoreFfiEventCode.serviceGone:
         _goneServices++;
-        _markSessionChangesGone();
+        _cancelSessionChanges(serviceGone: true);
         if (_replacedStop != null && _sessionInService) {
           _endReplacedStop();
         } else if (curr == VpnStatus.disconnecting && _sessionInService) {
@@ -3457,10 +3472,11 @@ class GlitchVpnCore {
 
       case GlitchVpnCoreFfiEventCode.engineError:
         if (_stopReportOwed && !await _sessionFailed()) break;
+        _cancelSessionChanges(failureText: reason ?? 'engine error');
         _clearStopPending();
         VpnStatusChannel.instance.emit(VpnStatus.error, reason: reason);
         await _stopSessionSilently();
-        _forgetTunnel();
+        _activeTunnel = null;
         _resetSessionChannels();
         break;
 
@@ -4467,14 +4483,6 @@ class _TunnelSpec {
     required this.splitType,
     required this.apps,
   });
-
-  bool same(_TunnelSpec other) =>
-      GlitchVpnCore._sameStrings(addresses, other.addresses) &&
-      GlitchVpnCore._sameStrings(routes, other.routes) &&
-      GlitchVpnCore._sameStrings(dns, other.dns) &&
-      mtu == other.mtu &&
-      splitType == other.splitType &&
-      GlitchVpnCore._sameStrings([...apps]..sort(), [...other.apps]..sort());
 }
 
 class _AsyncMutex {
