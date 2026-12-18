@@ -414,14 +414,15 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 pushNotificationUpdate(
                     texts = NotificationTexts.fromMap(call.argument<Map<String, Any?>>("notification")),
                     countryLine = call.argument<String>("countryLine"),
-                    connected = false,
                 )
                 result.success(true)
             }
 
             "showNotificationPhase" -> {
-                when (call.argument<String>("phase")) {
-                    "connected" -> pushNotificationUpdate(texts = null, countryLine = null, connected = true)
+                when (val phase = call.argument<String>("phase")) {
+                    "connected", "switching", "switchEnded" -> GlitchVpnService.showConnectionNotification(
+                        call.endedSession(), phase,
+                    )
                     "replacing" -> GlitchVpnService.beginReplace(call.endedSession())
                     "disconnecting" -> if (GlitchVpnService.sessionKind != null) {
                         sendSessionEnd(GlitchVpnService.ACTION_DISCONNECTING, call)
@@ -746,7 +747,6 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     private fun pushNotificationUpdate(
         texts: NotificationTexts?,
         countryLine: String?,
-        connected: Boolean,
     ) {
         val ctx = appContext ?: return
         if (GlitchVpnService.sessionKind == null) return
@@ -754,7 +754,6 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             action = GlitchVpnService.ACTION_UPDATE
             if (texts != null) putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, texts.toBundle())
             if (countryLine != null) putExtra(GlitchVpnService.EXTRA_COUNTRY_LINE, countryLine)
-            if (connected) putExtra(GlitchVpnService.EXTRA_CONNECTED, true)
         }
         ctx.startService(i)
     }
