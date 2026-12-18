@@ -8,6 +8,7 @@ internal data class NotificationTexts(
     val channel: String,
     val connecting: String,
     val reconnecting: String,
+    val switching: String?,
     val connected: String,
     val disconnecting: String,
     val disconnectAction: String,
@@ -19,6 +20,7 @@ internal data class NotificationTexts(
         putString(KEY_CHANNEL, channel)
         putString(KEY_CONNECTING, connecting)
         putString(KEY_RECONNECTING, reconnecting)
+        putString(KEY_SWITCHING, switching)
         putString(KEY_CONNECTED, connected)
         putString(KEY_DISCONNECTING, disconnecting)
         putString(KEY_DISCONNECT_ACTION, disconnectAction)
@@ -30,6 +32,7 @@ internal data class NotificationTexts(
         private const val KEY_CHANNEL = "channel"
         private const val KEY_CONNECTING = "connecting"
         private const val KEY_RECONNECTING = "reconnecting"
+        private const val KEY_SWITCHING = "switching"
         private const val KEY_CONNECTED = "connected"
         private const val KEY_DISCONNECTING = "disconnecting"
         private const val KEY_DISCONNECT_ACTION = "disconnectAction"
@@ -45,6 +48,7 @@ internal data class NotificationTexts(
                 channel = text(KEY_CHANNEL) ?: return null,
                 connecting = connecting,
                 reconnecting = text(KEY_RECONNECTING)?.ifBlank { connecting } ?: connecting,
+                switching = text(KEY_SWITCHING)?.takeIf { it.isNotBlank() },
                 connected = text(KEY_CONNECTED) ?: return null,
                 disconnecting = text(KEY_DISCONNECTING) ?: return null,
                 disconnectAction = text(KEY_DISCONNECT_ACTION) ?: return null,

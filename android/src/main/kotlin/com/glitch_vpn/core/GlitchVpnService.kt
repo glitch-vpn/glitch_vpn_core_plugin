@@ -58,7 +58,6 @@ class GlitchVpnService : VpnService() {
         const val EXTRA_ROUTES    = "routes"
         const val EXTRA_MTU       = "mtu"
         const val EXTRA_NOTIFICATION_TEXTS = "notificationTexts"
-        const val EXTRA_CONNECTED = "connected"
         const val EXTRA_COUNTRY_LINE = "countryLine"
         const val EXTRA_DNS       = "dnsAddress"
         const val EXTRA_SPLIT_TYPE = "splitType"
@@ -102,6 +101,10 @@ class GlitchVpnService : VpnService() {
          */
         internal fun beginReplace(session: Long?) {
             instance?.beginReplace(session)
+        }
+
+        internal fun showConnectionNotification(session: Long?, phase: String) {
+            instance?.showConnectionNotification(session, phase)
         }
 
         private val headlessDisconnect = HeadlessDisconnect()
@@ -268,6 +271,7 @@ class GlitchVpnService : VpnService() {
     private var sessionStartedAtMs = 0L
 
     private var connected = false
+    private var switching = false
     private var link: EngineLink? = null
     private var texts: NotificationTexts? = null
     private var countryLine: String = ""
@@ -339,10 +343,11 @@ class GlitchVpnService : VpnService() {
         sendBroadcast(Intent(ACTION_SESSION_PHASE).setPackage(packageName))
     }
 
-    private fun resetConnectionState() {
+    private fun resetConnectionState(switching: Boolean = false) {
         disconnecting = false
         finalized = false
         connected = false
+        this.switching = switching
         link = null
         connectedSinceMs = 0L
         countryLine = ""
@@ -615,6 +620,7 @@ class GlitchVpnService : VpnService() {
         if (heldSession.replacing) return
         if (!connected) {
             connected = true
+            switching = false
             connectedSinceMs = System.currentTimeMillis()
         }
         // Not before: while the tunnel stands it is the app's default network.
@@ -637,19 +643,21 @@ class GlitchVpnService : VpnService() {
 
     private fun buildNotification(phase: SessionPhase = Companion.phase): Notification {
         val words = texts
+        val switchingLine = words?.switching?.takeIf { switching }
         val lines = mutableListOf<String>()
         val contentText = when (phase) {
             SessionPhase.Idle -> ""
-            SessionPhase.Connecting -> words?.connecting.orEmpty()
-            SessionPhase.LinkLost -> words?.reconnecting.orEmpty()
+            SessionPhase.Connecting -> switchingLine ?: words?.connecting.orEmpty()
+            SessionPhase.LinkLost -> switchingLine ?: words?.reconnecting.orEmpty()
             SessionPhase.Disconnecting -> words?.disconnecting.orEmpty()
             SessionPhase.Connected -> {
-                if (countryLine.isNotBlank()) lines.add(countryLine)
+                val heading = switchingLine ?: countryLine
+                if (heading.isNotBlank()) lines.add(heading)
                 if (statsLine.isNotBlank()) lines.add(statsLine)
                 if (connectedSinceMs > 0) {
                     lines.add(formatDuration(System.currentTimeMillis() - connectedSinceMs))
                 }
-                countryLine.ifBlank { words?.connected.orEmpty() }
+                heading.ifBlank { words?.connected.orEmpty() }
             }
         }
         val bigText = lines.joinToString("\n")
@@ -806,7 +814,7 @@ class GlitchVpnService : VpnService() {
         acquireWakeLock()
         systemStarts.connectBegan()
         beginSession()
-        resetConnectionState()
+        resetConnectionState(switching = switching && heldSession.replacing)
         NotificationTexts.fromBundle(intent?.getBundleExtra(EXTRA_NOTIFICATION_TEXTS))?.let {
             texts = it
             PluginPrefs.setNotificationTexts(this, it)
@@ -969,7 +977,7 @@ class GlitchVpnService : VpnService() {
         if (!sessions.isEndedBy(session) || !heldSession.held || disconnecting || finalized) return
         heldSession.beginReplace()
         stopKeepAliveUpdates()
-        resetConnectionState()
+        resetConnectionState(switching = true)
         publishPhase()
         refreshNotification()
         // The isolate that asked can be gone before its start arrives.
@@ -1137,6 +1145,7 @@ class GlitchVpnService : VpnService() {
 
     private fun showDisconnecting() {
         disconnecting = true
+        switching = false
         stopKeepAliveUpdates()
         publishPhase()
         if (inForeground) refreshNotification()
@@ -1179,6 +1188,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun endSession() {
+        switching = false
         val ended = sessions.current
         sessions.end()
         revokeWatches.cancelUnless(ended)
@@ -1368,6 +1378,15 @@ class GlitchVpnService : VpnService() {
         headlessDisconnect.finished()
     }
 
+    private fun showConnectionNotification(session: Long?, phase: String) {
+        if (!sessions.isEndedBy(session) || !heldSession.held || heldSession.replacing || disconnecting || finalized) {
+            return
+        }
+        switching = phase == "switching"
+        if (phase == "connected") markConnected()
+        if (inForeground) refreshNotification()
+    }
+
     private fun handleActionUpdate(intent: Intent?): Int {
         // Ignore updates after disconnect - prevents race where a buffered stats update
         // re-creates the notification after ACTION_FINALIZE already cancelled it.
@@ -1384,8 +1403,6 @@ class GlitchVpnService : VpnService() {
             createNotificationChannel()
         }
         intent?.getStringExtra(EXTRA_COUNTRY_LINE)?.let { countryLine = it }
-        if (intent?.getBooleanExtra(EXTRA_CONNECTED, false) == true) markConnected()
-
         refreshNotification()
         return Service.START_STICKY
     }

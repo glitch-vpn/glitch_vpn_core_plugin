@@ -37,6 +37,16 @@ internal class NotificationTextsTest {
     }
 
     @Test
+    fun switchingHasItsOwnOptionalText() {
+        val texts = NotificationTexts.fromMap(required + ("switching" to "Switching"))
+        assertEquals("Switching", texts?.switching)
+        assertEquals("Connecting", texts?.connecting)
+        assertEquals("Connected", texts?.connected)
+        assertNull(NotificationTexts.fromMap(required)?.switching)
+        assertNull(NotificationTexts.fromMap(required + ("switching" to " "))?.switching)
+    }
+
+    @Test
     fun aMissingRequiredTextIsNull() {
         assertNull(NotificationTexts.fromMap(required - "connecting"))
         assertNull(NotificationTexts.fromMap(required - "terabytes"))
