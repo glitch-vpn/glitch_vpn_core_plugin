@@ -1420,6 +1420,7 @@ class GlitchVpnCore {
     _unansweredChange = null;
     _latestChangeId = null;
     _openSessionChange = null;
+    _inheritedPreviousIp = null;
     _swapInstance = null;
     _swapRevision = -1;
     _retiredInstance = null;
@@ -1890,6 +1891,7 @@ class GlitchVpnCore {
 
   static final _sessionChanges = <String, _SessionChange>{};
   static VpnSessionChange? _openSessionChange;
+  static VpnExternalIp? _inheritedPreviousIp;
   static _SessionChange? _unansweredChange;
   static String? _latestChangeId;
   static String? _swapInstance;
@@ -1926,8 +1928,6 @@ class GlitchVpnCore {
     final change = _SessionChange(id, engine);
     _sessionChangeStopped = false;
     _sessionChanges[id] = change;
-    _unansweredChange = null;
-    _latestChangeId = id;
     final int result;
     try {
       result = await ask(id);
@@ -1936,10 +1936,16 @@ class GlitchVpnCore {
       unawaited(_dropSessionGuard(id));
       rethrow;
     }
-    if (change.done.isCompleted) return change;
-    if (result == 0 ||
+    final accepted =
+        result == 0 ||
         result == 1 ||
-        result == GlitchVpnCoreFfi.serviceUnavailable) {
+        result == GlitchVpnCoreFfi.serviceUnavailable;
+    if (accepted && !_sessionChangeStopped) {
+      _unansweredChange = null;
+      _latestChangeId = id;
+    }
+    if (change.done.isCompleted) return change;
+    if (accepted) {
       change.serviceUnanswered = result == GlitchVpnCoreFfi.serviceUnavailable;
       return change;
     }
@@ -2052,14 +2058,15 @@ class GlitchVpnCore {
     _sessionChanges.clear();
   }
 
-  static void _clearSwitching({VpnSessionChange? switched}) {
+  static void _clearSwitching({VpnSessionChange? confirmed}) {
     _inheritedDeadline?.cancel();
     _openSessionChange = null;
+    _inheritedPreviousIp = null;
     unawaited(
       _showNotificationPhase(
-        switched == null ? 'switchEnded' : 'switched',
-        swapRevision: switched?.revision,
-        clearCountry: switched == null
+        confirmed == null ? 'switchEnded' : 'switched',
+        swapRevision: confirmed?.revision,
+        clearCountry: confirmed == null
             ? null
             : VpnIpChannel.instance.value == null,
       ),
@@ -2071,12 +2078,12 @@ class GlitchVpnCore {
   }
 
   static void _settleSessionChange(VpnSessionChange event) {
-    final ticket = _sessionChanges.remove(event.id);
-    if (ticket == null) return;
+    final change = _sessionChanges.remove(event.id);
+    if (change == null) return;
     if (_sessionChanges.isEmpty) _replayPending = false;
-    ticket.superseded = event.reason == 'superseded';
-    if (event.reason == 'start') ticket.failureText = event.text ?? 'start';
-    ticket.done.complete();
+    change.superseded = event.reason == 'superseded';
+    if (event.reason == 'start') change.failureText = event.text ?? 'start';
+    change.done.complete();
   }
 
   static Future<void> _failSession(
@@ -2108,28 +2115,45 @@ class GlitchVpnCore {
     }
     if (_sessionChangeStopped ||
         !_sessionHeld ||
-        event.instance == _retiredInstance) {
+        event.instance == _retiredInstance ||
+        (_swapInstance != null && event.instance != _swapInstance)) {
       return;
     }
-    final ticket = _sessionChanges[event.id];
-    if (ticket != null && ticket.engine != event.engine) return;
+    final requestedChange = _sessionChanges[event.id];
+    if (requestedChange != null && requestedChange.engine != event.engine) {
+      return;
+    }
     final opening = event.phase == 'switching';
     final unanswered = _unansweredChange;
     final recovered = (!opening || replay) && unanswered?.id == event.id
         ? unanswered
         : null;
     if (recovered != null && recovered.engine != event.engine) return;
-    final tracked =
-        ticket != null ||
-        recovered != null ||
-        _openSessionChange?.id == event.id;
-    if (!tracked && !(opening && replay)) return;
-    final change = ticket ?? recovered;
-    if (_swapInstance != null && event.instance != _swapInstance) return;
+    final change = requestedChange ?? recovered;
+    final tracked = change != null || _openSessionChange?.id == event.id;
+    if (!tracked && !(opening && replay)) {
+      // A reattached Android owner needs the settled snapshot to identify its session.
+      if (_isAndroid &&
+          event.endsSession &&
+          event.revision > _swapRevision &&
+          !_replayPending &&
+          !_replacing &&
+          !_startAsked) {
+        _requestSessionReplay();
+      }
+      return;
+    }
     if (event.revision <= _swapRevision) {
       // A later request may already own the UI when an older result arrives.
-      if (!opening && ticket != null && !event.endsSession) {
+      if (!opening && requestedChange != null && !event.endsSession) {
         _settleSessionChange(event);
+      } else if (opening &&
+          replay &&
+          change == null &&
+          event.revision == _swapRevision &&
+          _openSessionChange?.id == event.id) {
+        // Replay can publish the previous session's IP again before its opening.
+        _inheritedPreviousIp = VpnIpChannel.instance.value;
       }
       return;
     }
@@ -2138,7 +2162,10 @@ class GlitchVpnCore {
     if (opening) {
       _inheritedDeadline?.cancel();
       _openSessionChange = event;
-      if (ticket == null) {
+      _inheritedPreviousIp = change == null
+          ? VpnIpChannel.instance.value
+          : null;
+      if (requestedChange == null) {
         _inheritedDeadline = Timer(sessionChangeCompletionLimit, () {
           if (_openSessionChange?.id != event.id) return;
           _clearSwitching();
@@ -2170,7 +2197,10 @@ class GlitchVpnCore {
     if (switched) {
       _activeTunnel = event.engine;
       final ip = VpnIpChannel.instance;
-      if (!replay || identical(ip.value, change?.previousIp)) {
+      final previousIp = change != null
+          ? change.previousIp
+          : _inheritedPreviousIp;
+      if (!replay || identical(ip.value, previousIp)) {
         ip.reset();
       }
       final selection = VpnServerChannel.instance;
@@ -2180,7 +2210,7 @@ class GlitchVpnCore {
     }
     VpnSessionChangeChannel.instance.emit(event);
     if (_openSessionChange != null || switched) {
-      _clearSwitching(switched: switched ? event : null);
+      _clearSwitching(confirmed: switched ? event : null);
     }
     _settleSessionChange(event);
   }
@@ -2200,42 +2230,51 @@ class GlitchVpnCore {
       return;
     }
     if (snapshot.engine.isEmpty) {
-      if (_replacedStop != null && _replayPending) {
+      final status = VpnStatusChannel.instance.value.status;
+      final newer = snapshot.revision > _swapRevision;
+      final replayPending = _replayPending;
+      if (_isAndroid) {
+        // Registration can replay the previous failure while a fresh tunnel
+        // is being prepared. Remember it even before we own a session.
+        _swapInstance = snapshot.instance;
+        _swapRevision = snapshot.revision;
+        _replayPending = false;
+      }
+      if (_replacedStop != null && replayPending) {
         _endReplacedStop();
-      } else if (VpnStatusChannel.instance.value.status ==
-          VpnStatus.disconnecting) {
+      } else if (status == VpnStatus.disconnecting) {
         await _finalizeStuckStop();
-      } else if (_sessionHeld &&
-          !_sessionChangeStopped &&
-          (_replayPending ||
-              _sessionChanges.containsKey(snapshot.last?.id) ||
-              _openSessionChange != null)) {
+      } else if (_sessionHeld && !_sessionChangeStopped) {
         final last = snapshot.last;
-        if (last?.endsSession == true) {
-          final failure = last!;
-          if (_isAndroid) {
-            await _applySessionChange(failure, replay: true);
-            return;
+        final terminalForOwner = _isAndroid
+            ? status == VpnStatus.connected &&
+                  newer &&
+                  !_replacing &&
+                  !_startAsked
+            : replayPending ||
+                  _sessionChanges.containsKey(last?.id) ||
+                  _openSessionChange != null;
+        if (last != null && last.endsSession && terminalForOwner) {
+          if (!_isAndroid) {
+            _swapInstance = snapshot.instance;
+            _swapRevision = snapshot.revision;
           }
-          _swapInstance = snapshot.instance;
-          _swapRevision = snapshot.revision;
-          VpnSessionChangeChannel.instance.emit(failure);
+          VpnSessionChangeChannel.instance.emit(last);
           await _failSession(
-            failure.text ?? failure.reason!,
-            interfaceRejected: failure.reason == 'interface',
+            last.text ?? last.reason!,
+            interfaceRejected: last.reason == 'interface',
             platformOwnsCleanup: _isAndroid,
           );
-        } else if (_replayPending && _sessionInService) {
+        } else if (replayPending && _sessionInService) {
           await _endSessionOfStoppedService();
         }
       }
       return;
     }
-    if (_serviceStopped && _replayPending) {
+    final recoveringService = _serviceStopped && _replayPending;
+    if (recoveringService) {
       _sessionChangeStopped = false;
       VpnStatusChannel.instance.emit(VpnStatus.connected);
-      // The service's 302 and 303 were suppressed while its identity was unknown.
-      _requestSessionReplay();
     }
     if (_sessionChangeStopped || !_sessionHeld || _replacing) return;
     _swapInstance = snapshot.instance;
@@ -2253,6 +2292,10 @@ class GlitchVpnCore {
       _clearSwitching();
     }
     _swapRevision = max(_swapRevision, snapshot.revision);
+    if (recoveringService) {
+      // The service's 302 and 303 were suppressed while its identity was unknown.
+      _requestSessionReplay();
+    }
   }
 
   /// Runs a start under the transition lock. One that replaces a session and
@@ -3510,7 +3553,7 @@ class GlitchVpnCore {
       // session the system started and must hear it end.
       case 'reclaimStatus':
         _serviceSession = null;
-        (debugReclaimStatus ?? GlitchVpnCoreFfi.instance.reclaimStatus)();
+        _requestSessionReplay();
         VpnHotspotChannel.instance.coreReattached();
         break;
       // A system start while this UI isolate holds the core's events.

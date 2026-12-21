@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PluginUtilities;
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -32,6 +33,10 @@ const _texts = VpnNotificationTexts(
 const _swapCapable =
     '{"engines":["xray","mihomo"],"features":["sessionSwapId","androidSessionGuard"]}';
 
+@pragma('vm:entry-point')
+Future<void> _systemConnect(VpnSystemStart start) => GlitchVpnCore.instance
+    .connect(engine: VpnEngine.xray, config: 'sample', notification: _texts);
+
 class _Device {
   final steps = <String>[];
   final starts = <Map<String, Object?>>[];
@@ -47,12 +52,21 @@ class _Device {
   bool stands = true;
   int interfaceChecks = 0;
   Completer<bool>? interfaceReply;
+  Future<void> Function()? duringPreparation;
 
   Future<Object?> onCall(MethodCall call) async {
     final args = call.arguments is Map ? call.arguments as Map : const {};
     switch (call.method) {
+      case 'systemStart':
+        return {
+          'handle': PluginUtilities.getCallbackHandle(
+            _systemConnect,
+          )!.toRawHandle(),
+          'reason': 'alwaysOn',
+        };
       case 'prepareTunnel':
         steps.add('prepareTunnel');
+        if (duringPreparation != null) await duringPreparation!();
         preparedDns = args['dns'];
         preparedMtu = args['mtu'];
         session++;
@@ -144,6 +158,7 @@ void main() {
     GlitchVpnCore.debugSetTun2SocksConfig = null;
     GlitchVpnCore.debugRegisterStatus = null;
     GlitchVpnCore.debugReclaimStatus = null;
+    GlitchVpnCore.debugSystemStartEngineRunning = null;
     GlitchVpnCore.debugActiveEngine = null;
     GlitchVpnCore.debugAskRunningEngine = null;
     GlitchVpnCore.debugCapabilitiesJsonProvider = null;
@@ -197,10 +212,11 @@ void main() {
     String? open,
     String? last,
     int? revision,
+    String instance = 'core',
   }) => event(
     511,
     jsonEncode({
-      'instance': 'core',
+      'instance': instance,
       'revision': revision ?? device.revision,
       'engine': engine,
       if (open != null) 'open': jsonDecode(open),
@@ -731,6 +747,72 @@ void main() {
     );
   });
 
+  test('a failed ask preserves the previous unanswered change', () async {
+    await sessionUp();
+    GlitchVpnCore.sessionChangeCompletionLimit = const Duration(
+      milliseconds: 20,
+    );
+    GlitchVpnCore.sessionChangeAnswerLimit = const Duration(milliseconds: 10);
+    final first = expectLater(
+      connect(replace: true),
+      refused('SWAP_UNANSWERED'),
+    );
+    await untilSwapAsked();
+    final id = firstId();
+    await event(510, change('switching'));
+    await first;
+
+    GlitchVpnCore.debugSetTun2SocksConfig =
+        ({required mtu, required udpTimeoutSeconds}) =>
+            throw StateError('setup failed');
+    await expectLater(connect(replace: true), throwsStateError);
+    expect(device.starts, hasLength(1));
+
+    await event(510, change('switched', id: id));
+    expect(VpnSessionChangeChannel.instance.value?.phase, 'switched');
+    expect(VpnSessionChangeChannel.instance.value?.id, id);
+  });
+
+  for (final newIp in [null, '203.0.113.9']) {
+    test('an inherited success replays with exit IP $newIp', () async {
+      await sessionUp();
+      await event(303, '{"ipv4":"203.0.113.5"}');
+      final opening = change('switching', id: 'inherited', engine: 'mihomo');
+      await snapshot(open: opening);
+      await event(303, '{"ipv4":"203.0.113.5"}');
+      await snapshot(open: opening);
+      if (newIp != null) await event(303, '{"ipv4":"$newIp"}');
+      await snapshot(
+        engine: 'mihomo',
+        last: change('switched', id: 'inherited', engine: 'mihomo'),
+      );
+
+      expect(VpnIpChannel.instance.value?.ipv4, newIp);
+      expect(device.notificationPhases.last['clearCountry'], newIp == null);
+    });
+  }
+
+  test(
+    'a recovered Windows session accepts its second replay ending empty',
+    () async {
+      await windowsSessionUp();
+      device.engine = '';
+      await event(509);
+      expect(status.value.reason, 'service stopped');
+      var requests = 0;
+      GlitchVpnCore.debugReclaimStatus = () => requests++;
+
+      await event(508);
+      await snapshot();
+      expect(requests, 2);
+      expect(status.value.status, VpnStatus.connected);
+
+      await snapshot(engine: '', revision: 1);
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, 'service stopped');
+    },
+  );
+
   test(
     'a replayed success resets notification traffic and keeps its country',
     () async {
@@ -1118,17 +1200,205 @@ void main() {
     },
   );
 
+  for (final sawFailure in [false, true]) {
+    test(
+      'an owner attaching during Android teardown sees the settled error, 510 received = $sawFailure',
+      () async {
+        device.engine = 'xray';
+        await GlitchVpnCore.initialize();
+        expect(status.value.status, VpnStatus.connected);
+
+        final failure = change(
+          'failed',
+          id: 'another-owner',
+          reason: 'restore',
+        );
+        device.engine = '';
+        if (sawFailure) await event(510, failure);
+        await event(502, _androidTerminalSwapStatus);
+        expect(status.value.status, VpnStatus.connected);
+        await snapshot(engine: '', last: failure);
+
+        expect(status.value.status, VpnStatus.error);
+        expect(status.value.reason, 'restore');
+        expect(device.steps, isNot(contains('finalize')));
+      },
+    );
+  }
+
+  test(
+    'the inherited deadline still accepts a settled Android error',
+    () async {
+      await sessionUp();
+      GlitchVpnCore.sessionChangeCompletionLimit = const Duration(
+        milliseconds: 20,
+      );
+      final replayRequested = Completer<void>();
+      GlitchVpnCore.debugReclaimStatus = replayRequested.complete;
+      await snapshot(open: change('switching', id: 'inherited'));
+      await replayRequested.future.timeout(const Duration(seconds: 1));
+      expect(status.value.switching, isNull);
+
+      final failure = change('failed', id: 'inherited', reason: 'interface');
+      device.engine = '';
+      await event(510, failure);
+      await event(502, _androidTerminalSwapStatus);
+      await snapshot(engine: '', last: failure);
+
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, 'interface');
+      expect(device.steps, isNot(contains('finalize')));
+    },
+  );
+
+  test('the Android system-start owner replays a failure on reclaim', () async {
+    await sessionUp();
+    final failure = change('failed', id: 'ui-owner', reason: 'restore');
+    device.engine = '';
+    Future<void>? replay;
+    GlitchVpnCore.debugReclaimStatus = () {
+      replay = snapshot(engine: '', last: failure);
+    };
+
+    await GlitchVpnCore.debugOnNativeCall(const MethodCall('reclaimStatus'));
+    expect(replay, isNotNull);
+    await replay;
+
+    expect(status.value.status, VpnStatus.error);
+    expect(device.steps, isNot(contains('finalize')));
+  });
+
+  for (final beforeStart in [true, false]) {
+    test(
+      'Android registration replay during fresh connect, before EngineStart = $beforeStart',
+      () async {
+        late void Function(int, String) registered;
+        GlitchVpnCore.debugRegisterStatus = (sink) => registered = sink;
+        final failure = change('failed', id: 'previous', reason: 'restore');
+        final replay = jsonEncode({
+          'instance': 'core',
+          'revision': device.revision,
+          'engine': '',
+          'last': jsonDecode(failure),
+        });
+        final changes = <VpnSessionChange>[];
+        final subscription = VpnSessionChangeChannel.instance.stream.listen(
+          changes.add,
+        );
+        addTearDown(subscription.cancel);
+        Future<void> deliver() async {
+          expect(status.value.status, VpnStatus.connecting);
+          expect(device.starts, beforeStart ? isEmpty : hasLength(1));
+          registered(511, replay);
+          await Future<void>.delayed(Duration.zero);
+        }
+
+        if (beforeStart) device.duringPreparation = deliver;
+        await connect();
+        if (!beforeStart) await deliver();
+        expect(status.value.status, VpnStatus.connecting);
+        await event(500);
+        await event(501);
+        await snapshot(engine: '', last: failure);
+        expect(changes, isEmpty);
+        expect(status.value.status, VpnStatus.connected);
+        expect(device.engine, 'xray');
+      },
+    );
+  }
+
+  test(
+    'Android reclaim during a connecting system start ignores the old failure',
+    () async {
+      final failure = change('failed', id: 'previous', reason: 'interface');
+      GlitchVpnCore.debugSystemStartEngineRunning = () =>
+          device.engine.isNotEmpty;
+      Future<void>? replay;
+      GlitchVpnCore.debugReclaimStatus = () {
+        replay = snapshot(engine: '', last: failure);
+      };
+      device.duringPreparation = () async {
+        await GlitchVpnCore.debugOnNativeCall(
+          const MethodCall('reclaimStatus'),
+        );
+        await replay;
+      };
+
+      await GlitchVpnCore.debugRunSystemStart();
+      expect(replay, isNotNull);
+      expect(device.engine, 'xray');
+      expect(status.value.status, VpnStatus.connecting);
+      await event(501);
+      expect(status.value.status, VpnStatus.connected);
+
+      final current = change('failed', id: 'current', reason: 'restore');
+      replay = null;
+      GlitchVpnCore.debugReclaimStatus = () {
+        replay = snapshot(engine: '', last: current);
+      };
+      await event(510, current);
+      expect(replay, isNotNull);
+      await replay;
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, 'restore');
+    },
+  );
+
+  test(
+    'Android remembers an empty replay received while disconnected',
+    () async {
+      final failure = change('failed', id: 'previous', reason: 'restore');
+      await GlitchVpnCore.initialize();
+      await snapshot(engine: '', last: failure);
+      await sessionUp();
+      await snapshot(engine: '', last: failure);
+      expect(status.value.status, VpnStatus.connected);
+      await snapshot(
+        engine: '',
+        last: change('failed', id: 'current', reason: 'interface'),
+      );
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, 'interface');
+    },
+  );
+
+  test('an empty terminal replay cannot end a newer Android session', () async {
+    await sessionUp();
+    await snapshot(revision: 4);
+    final retired = change(
+      'failed',
+      id: 'earlier-session',
+      reason: 'restore',
+      revision: 3,
+    );
+    final foreign = change(
+      'failed',
+      id: 'foreign',
+      reason: 'restore',
+      revision: 5,
+      instance: 'other',
+    );
+
+    await event(502, _androidTerminalSwapStatus);
+    await snapshot(engine: '', last: retired, revision: 3);
+    await snapshot(engine: '', last: foreign, revision: 5, instance: 'other');
+
+    expect(status.value.status, VpnStatus.connected);
+    expect(device.steps, isNot(contains('finalize')));
+  });
+
   test(
     'an older Android terminal replay cannot settle a pending swap',
     () async {
       await sessionUp();
       final replacing = connect(replace: true);
       await untilSwapAsked();
-      await event(510, change('switching'));
       final older = change('failed', id: 'older-swap', reason: 'restore');
+      final olderRevision = device.revision;
+      await event(510, change('switching'));
 
       await event(510, older);
-      await snapshot(engine: '', last: older);
+      await snapshot(engine: '', last: older, revision: olderRevision);
 
       expect(status.value.status, VpnStatus.connected);
       expect(status.value.switching, 'xray');
