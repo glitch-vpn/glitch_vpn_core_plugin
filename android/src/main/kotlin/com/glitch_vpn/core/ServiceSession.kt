@@ -16,7 +16,7 @@ internal enum class SessionKind {
  * What the service holds for its session: the kind, and the TUN descriptor,
  * which nothing else closes. The engine works on a copy of its own.
  *
- * A fresh tunnel closes the old descriptor before establishing new app rules.
+ * [hold] closes the previous descriptor once a fresh interface is established.
  * [engineStarted] closes it when a proxy takes over from a tunnel.
  * [release] closes it at the session's end.
  */
@@ -27,7 +27,7 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
     @Volatile private var builtFrom: TunnelInterface? = null
 
     /** The engine is stopping for a session that takes this one's place. */
-    var replacing = false
+    @Volatile var replacing = false
         private set
 
     var notificationSwapRevision = 0L
@@ -48,7 +48,17 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
     }
 
     fun standsFor(wanted: TunnelInterface): Boolean =
-        kind == SessionKind.Tunnel && descriptor != null && builtFrom == wanted
+        !replacing && kind == SessionKind.Tunnel && descriptor != null && builtFrom == wanted
+
+    fun prepareTunnel(wanted: TunnelInterface, engineEnded: Boolean, establish: () -> Descriptor?): Descriptor? {
+        check(!hasReassignedAppUids(wanted)) { "App UIDs changed while the VPN interface was held" }
+        val standing = descriptor
+        if (standing != null) {
+            check(engineEnded) { "The previous engine has not released the TUN" }
+            if (replacing && builtFrom == wanted) return standing
+        }
+        return establish()
+    }
 
     // Android can keep the old UID ranges when the package list in its handover is unchanged.
     fun hasReassignedAppUids(wanted: TunnelInterface): Boolean {
@@ -91,7 +101,7 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
         replacing = false
     }
 
-    fun closeInterface() {
+    private fun closeInterface() {
         val closing = descriptor ?: return
         descriptor = null
         builtFrom = null
