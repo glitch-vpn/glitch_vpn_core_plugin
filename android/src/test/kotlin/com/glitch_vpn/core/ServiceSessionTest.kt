@@ -4,8 +4,10 @@ import java.io.Closeable
 import java.io.IOException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 internal class ServiceSessionTest {
@@ -81,19 +83,54 @@ internal class ServiceSessionTest {
     )
 
     @Test
-    fun theOldDescriptorClosesBeforeTheFreshInterfaceIsHeld() {
+    fun replacementEstablishesTheNewInterfaceBeforeClosingTheOldOne() {
+        val session = ServiceSession<Interface>()
+        val tunnel = Interface()
+        val next = Interface()
+        val changed = built.copy(mtu = 1280)
+        session.hold(SessionKind.Tunnel, tunnel, built)
+        session.beginReplace()
+
+        val opened = session.prepareTunnel(changed, engineEnded = true) {
+            assertEquals(0, tunnel.closes)
+            next
+        }
+        assertSame(next, opened)
+        assertEquals(0, tunnel.closes)
+        session.hold(SessionKind.Tunnel, opened, changed)
+        assertEquals(1, tunnel.closes)
+        assertEquals(0, next.closes)
+        assertTrue(session.standsFor(changed))
+    }
+
+    @Test
+    fun replacementReusesAnUnchangedInterfaceAfterItsReaderEnds() {
         val session = ServiceSession<Interface>()
         val tunnel = Interface()
         session.hold(SessionKind.Tunnel, tunnel, built)
         session.beginReplace()
-        session.closeInterface()
-        assertFalse(session.standsFor(built))
-        assertEquals(1, tunnel.closes)
-        assertTrue(session.held)
 
+        val failure = assertFailsWith<IllegalStateException> {
+            session.prepareTunnel(built, engineEnded = false) { error("opened an interface") }
+        }
+        assertEquals("The previous engine has not released the TUN", failure.message)
+        val opened = session.prepareTunnel(built, engineEnded = true) { error("opened an interface") }
+        assertSame(tunnel, opened)
+        session.hold(SessionKind.Tunnel, opened, built)
+        assertEquals(0, tunnel.closes)
+    }
+
+    @Test
+    fun aFullReplaceCannotArmOrConfirmAStandingTunnelGuard() {
+        val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface(), built)
-        assertTrue(session.standsFor(built))
-        assertEquals(1, tunnel.closes)
+        val guards = SessionGuards()
+        assertTrue(guards.arm("before-replace", 1) { session.standsFor(built) })
+
+        session.beginReplace()
+
+        assertFalse(guards.arm("during-replace", 1) { session.standsFor(built) })
+        assertFalse(guards.confirm("before-replace"))
     }
 
     @Test
@@ -112,7 +149,7 @@ internal class ServiceSessionTest {
     }
 
     @Test
-    fun changedUidsForTheSamePackagesNeedTheOldInterfaceGone() {
+    fun replacementRefusesChangedUidsForTheSamePackages() {
         val session = ServiceSession<Interface>()
         val withRule = built.copy(apps = built.apps.copy(uids = built.apps.uids + ("a" to 10_002)))
         val reassigned = withRule.copy(apps = withRule.apps.copy(uids = withRule.apps.uids + ("a" to 10_099)))
@@ -120,6 +157,11 @@ internal class ServiceSessionTest {
         assertTrue(session.hasReassignedAppUids(reassigned))
         assertFalse(session.hasReassignedAppUids(withRule))
         assertFalse(session.hasReassignedAppUids(built))
+        session.beginReplace()
+        val failure = assertFailsWith<IllegalStateException> {
+            session.prepareTunnel(reassigned, engineEnded = true) { error("opened an interface") }
+        }
+        assertEquals("App UIDs changed while the VPN interface was held", failure.message)
         session.release()
         assertFalse(session.hasReassignedAppUids(reassigned))
     }
@@ -128,7 +170,6 @@ internal class ServiceSessionTest {
     fun anyDifferenceInWhatItIsBuiltFromNeedsAnotherInterface() {
         val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface(), built)
-        session.beginReplace()
         for (other in listOf(
             built.copy(addresses = listOf("10.0.0.2/32")),
             built.copy(routes = listOf("0.0.0.0/0")),

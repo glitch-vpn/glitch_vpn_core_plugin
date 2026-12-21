@@ -172,10 +172,11 @@ and the previous session's server, exit IP and stats are cleared as it starts.
    The old engine stops and its stop is awaited, for 15 seconds at most. It
    closes its own copy of the TUN descriptor. The service's descriptor stays
    open with nobody reading it, so what enters the tunnel waits or is dropped.
-3. Android releases the old descriptor after the old engine has released its
-   copy and establishes a fresh interface. If the old engine still holds its
-   copy, or Android may keep stale UID ranges for the same app list, the replace
-   ends with a tunnel error. For a proxy the old descriptor stays open.
+3. After the old engine has released its copy, Android reuses an unchanged
+   interface or establishes a fresh one before the service closes the old
+   descriptor. If the old engine still holds its copy, or Android may keep
+   stale UID ranges for the same app list, the replace ends with a tunnel
+   error. For a proxy the old descriptor stays open.
 4. The new engine starts. The core's events from step 1 to here are the old
    session's and are dropped. When the old engine has not ended in step 2, they
    are dropped until the new engine's first event, and an error after that ends
@@ -217,9 +218,8 @@ Another interface is needed when one of these differs:
 * `localNetworksDirect`, which the core refuses to change under the standing
   tunnel
 
-If the change requires a fresh interface, Android may allow new connections
-outside the tunnel between interfaces. Android's *Block connections without VPN*
-covers that interval.
+When the interface changes, the old descriptor stays open while Android
+moves the routes to the new interface.
 
 
 ## Routing

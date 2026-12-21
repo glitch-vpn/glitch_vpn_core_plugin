@@ -935,25 +935,19 @@ class GlitchVpnService : VpnService() {
                 Log.w(TAG, "Whitelist has no eligible app; routing every app but this one")
             }
             val engineEnded = intent?.getBooleanExtra(EXTRA_ENGINE_ENDED, false) == true
-            check(!heldSession.hasReassignedAppUids(wanted)) {
-                "App UIDs changed while the VPN interface was held"
+            // Go owns a dup. Keep the service's descriptor open through establish()
+            // so Android can move the routes before holdSession closes it.
+            val pfd = heldSession.prepareTunnel(wanted, engineEnded) {
+                val builder = builderFor(wanted)
+                wanted.apps.establish(
+                    currentRouting = { wantedInterface(intent).apps },
+                    addRule = { app, onlyListed ->
+                        if (onlyListed) builder.addAllowedApplication(app)
+                        else builder.addDisallowedApplication(app)
+                    },
+                    open = builder::establish,
+                )
             }
-            if (heldSession.hasInterface) {
-                check(engineEnded) { "The previous engine has not released the TUN" }
-                heldSession.closeInterface()
-            }
-            // fdsan: keep the PFD (no detachFd) - Java retains ownership; Go
-            // dup()s the raw fd and closes only its copy; ServiceSession closes
-            // the original.
-            val builder = builderFor(wanted)
-            val pfd = wanted.apps.establish(
-                currentRouting = { wantedInterface(intent).apps },
-                addRule = { app, onlyListed ->
-                    if (onlyListed) builder.addAllowedApplication(app)
-                    else builder.addDisallowedApplication(app)
-                },
-                open = builder::establish,
-            )
             if (pfd == null) {
                 releaseHeldSession()
                 sendStartError(intent, "TUN_ERROR", "establish() returned null")
@@ -1024,8 +1018,8 @@ class GlitchVpnService : VpnService() {
 
     private fun beginReplace(session: Long?) {
         if (!sessions.isEndedBy(session) || !heldSession.held || disconnecting || finalized) return
-        sessionGuards.clear()
         heldSession.beginReplace()
+        sessionGuards.clear()
         stopKeepAliveUpdates()
         resetConnectionState(switching = true)
         publishPhase()
