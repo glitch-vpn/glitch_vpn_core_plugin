@@ -1,8 +1,13 @@
 package com.glitch_vpn.core
 
+import java.io.Closeable
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 internal class SplitTunnelAppsTest {
     private val own = "app.example.own"
@@ -34,9 +39,9 @@ internal class SplitTunnelAppsTest {
     }
 
     @Test
-    fun blacklistExcludesTheOwnPackageAndTheListed() {
+    fun blacklistExcludesTheOwnPackageAndTheInstalledAppsListed() {
         assertEquals(
-            AppRouting(onlyListed = false, mapOf(own to 10_001, "a" to 10_002, "gone" to null)),
+            AppRouting(onlyListed = false, mapOf(own to 10_001, "a" to 10_002)),
             routingOf("blacklist", "a", own, "gone"),
         )
     }
@@ -51,6 +56,84 @@ internal class SplitTunnelAppsTest {
     @Test
     fun theOrderOfTheListIsNoDifference() {
         assertEquals(routingOf("blacklist", "a", "b"), routingOf("blacklist", "b", "a", "b"))
+    }
+
+    @Test
+    fun aWhitelistNeverIncludesPackagesSharingTheVpnUid() {
+        val shared = installed + ("alias" to installed.getValue(own))
+        assertEquals(routingOf("whitelist", "a"), routingOf("whitelist", "alias", "a", uids = shared))
+        assertEquals(everyAppButThisOne, routingOf("whitelist", "alias", uids = shared))
+    }
+
+    @Test
+    fun anInitiallyEmptyWhitelistActuallyAddsTheVpnExclusionBeforeOpening() {
+        val shared = installed + ("alias" to installed.getValue(own))
+        for (app in listOf("absent", "alias")) {
+            val wanted = routingOf("whitelist", app, uids = shared)
+            val applied = mutableListOf<Pair<String, Boolean>>()
+            val descriptor = Closeable {}
+            assertSame(
+                descriptor,
+                wanted.establish(
+                    currentRouting = { wanted },
+                    addRule = { pkg, allowed -> applied.add(pkg to allowed) },
+                    open = {
+                        assertEquals(listOf(own to false), applied)
+                        descriptor
+                    },
+                ),
+            )
+        }
+    }
+
+    @Test
+    fun aRefusedAppRulePreventsEstablishmentInBothModes() {
+        for (mode in listOf("whitelist", "blacklist")) {
+            val wanted = routingOf(mode, "a", "b")
+            val refusal = UnsupportedOperationException()
+            var opened = false
+            val failure = assertFailsWith<UnsupportedOperationException> {
+                wanted.establish(
+                    currentRouting = { wanted },
+                    addRule = { app, _ -> if (app == "b") throw refusal },
+                    open = { opened = true; Closeable {} },
+                )
+            }
+            assertSame(refusal, failure)
+            assertFalse(opened)
+        }
+    }
+
+    @Test
+    fun aVanishedWhitelistPackagePreventsEstablishmentEvenWhenTheBuilderAcceptsIt() {
+        val wanted = routingOf("whitelist", "a")
+        var opened = false
+        assertFailsWith<IllegalStateException> {
+            wanted.establish(
+                currentRouting = { routingOf("whitelist", "a", uids = installed - "a") },
+                addRule = { _, _ -> },
+                open = { opened = true; Closeable {} },
+            )
+        }
+        assertFalse(opened)
+    }
+
+    @Test
+    fun aUidChangedByEstablishmentClosesTheUnverifiedDescriptor() {
+        val wanted = routingOf("blacklist", "a")
+        var current = wanted
+        var closed = false
+        assertFailsWith<IllegalStateException> {
+            wanted.establish(
+                currentRouting = { current },
+                addRule = { _, _ -> },
+                open = {
+                    current = routingOf("blacklist", "a", uids = installed + ("a" to 10_007))
+                    Closeable { closed = true }
+                },
+            )
+        }
+        assertTrue(closed)
     }
 
     @Test

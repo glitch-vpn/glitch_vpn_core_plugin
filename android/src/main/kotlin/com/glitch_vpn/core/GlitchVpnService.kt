@@ -872,9 +872,6 @@ class GlitchVpnService : VpnService() {
                 catch (_: PackageManager.NameNotFoundException) { null }
             },
         )
-        if (splitType.isWhitelist() && !apps.onlyListed) {
-            Log.w(TAG, "Whitelist holds no installed app; routing every app but this one")
-        }
         return TunnelInterface(
             addresses = addresses ?: listOf("198.18.0.1/30"),
             routes = routes ?: listOf("0.0.0.0/0", "198.18.0.2/32"),
@@ -885,17 +882,31 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun establishTunnel(intent: Intent?): Int {
-        val wanted = wantedInterface(intent)
-        val engineEnded = intent?.getBooleanExtra(EXTRA_ENGINE_ENDED, false) == true
-        heldSession.descriptorFor(wanted, engineEnded)?.let { standing ->
-            Log.i(TAG, "The held interface serves the next session")
-            return holdSession(intent, SessionKind.Tunnel, standing, wanted)
-        }
         return try {
+            val wanted = wantedInterface(intent)
+            if (intent?.getStringExtra(EXTRA_SPLIT_TYPE).isWhitelist() && !wanted.apps.onlyListed) {
+                Log.w(TAG, "Whitelist has no eligible app; routing every app but this one")
+            }
+            val engineEnded = intent?.getBooleanExtra(EXTRA_ENGINE_ENDED, false) == true
+            heldSession.descriptorFor(wanted, engineEnded)?.let { standing ->
+                Log.i(TAG, "The held interface serves the next session")
+                return holdSession(intent, SessionKind.Tunnel, standing, wanted)
+            }
+            check(!heldSession.hasReassignedAppUids(wanted)) {
+                "App UIDs changed while the VPN interface was held"
+            }
             // fdsan: keep the PFD (no detachFd) - Java retains ownership; Go
             // dup()s the raw fd and closes only its copy; ServiceSession closes
             // the original.
-            val pfd = builderFor(wanted).establish()
+            val builder = builderFor(wanted)
+            val pfd = wanted.apps.establish(
+                currentRouting = { wantedInterface(intent).apps },
+                addRule = { app, onlyListed ->
+                    if (onlyListed) builder.addAllowedApplication(app)
+                    else builder.addDisallowedApplication(app)
+                },
+                open = builder::establish,
+            )
             if (pfd == null) {
                 releaseHeldSession()
                 sendStartError(intent, "TUN_ERROR", "establish() returned null")
@@ -917,15 +928,6 @@ class GlitchVpnService : VpnService() {
         // The system's VPN settings show the session name.
         builder.setSession(texts?.title?.ifBlank { null } ?: appLabel())
         builder.setMtu(wanted.mtu)
-
-        for (app in wanted.apps.uids.keys) {
-            try {
-                if (wanted.apps.onlyListed) builder.addAllowedApplication(app)
-                else builder.addDisallowedApplication(app)
-            } catch (e: Throwable) {
-                Log.e(TAG, "Failed to set the route of an app: ${e.javaClass.simpleName}")
-            }
-        }
 
         for (server in wanted.dnsServers) {
             try { builder.addDnsServer(server) } catch (_: Throwable) {}
