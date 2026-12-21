@@ -275,7 +275,7 @@ void main() {
     'the interface is told the tunnel resolver, the core the caller\'s',
     () async {
       await connect();
-      expect(device.preparedDns, ['198.18.0.2', 'fdfe:dcba:9876::2']);
+      expect(device.preparedDns, ['198.18.0.2']);
       expect(device.preparedMtu, 1420);
       expect(device.starts.single['dns'], '1.1.1.1');
       expect(device.starts.single['swap'], isNull);
@@ -1093,7 +1093,7 @@ void main() {
     expect(device.checkedInterface, {
       'swapId': device.starts.single['swapId'],
       'addresses': ['198.18.0.1/30', 'fdfe:dcba:9876::1/126'],
-      'routes': ['0.0.0.0/0', '198.18.0.2/32', '::/0', 'fdfe:dcba:9876::2/128'],
+      'routes': ['0.0.0.0/0', '198.18.0.2/32', '::/0'],
       'dns': device.preparedDns,
       'mtu': device.preparedMtu,
       'splitType': GlitchVpnCoreConfig().splitTunnelingType.name,

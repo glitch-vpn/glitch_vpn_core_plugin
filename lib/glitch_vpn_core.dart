@@ -1635,8 +1635,8 @@ class GlitchVpnCore {
   /// The TUN's addresses, routes and resolvers on Android. IPv6 is routed
   /// into the tunnel when the tunnel has a v6 address and [disableIPv6] is
   /// off; otherwise Android blocks it, so it never leaks around the tunnel.
-  /// Each resolver has a route of its own, so a route list that leaves it out
-  /// still carries its queries into the tunnel.
+  /// The advertised resolver has a route of its own. Prefer IPv4 when
+  /// available, since it answers both A and AAAA queries.
   @visibleForTesting
   static ({
     List<String> addresses,
@@ -1651,15 +1651,16 @@ class GlitchVpnCore {
     ];
     final v4 = kept.any((a) => !isV6(a));
     final v6 = kept.any(isV6);
+    final useV6Resolver = v6 && !v4;
     return (
       addresses: kept,
       routes: [
         if (v4) '0.0.0.0/0',
         if (v4) '$_tunResolverV4/32',
         if (v6) '::/0',
-        if (v6) '$_tunResolverV6/128',
+        if (useV6Resolver) '$_tunResolverV6/128',
       ],
-      dnsServers: [if (v4) _tunResolverV4, if (v6) _tunResolverV6],
+      dnsServers: [if (v4) _tunResolverV4, if (useV6Resolver) _tunResolverV6],
     );
   }
 

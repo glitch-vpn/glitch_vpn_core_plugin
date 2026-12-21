@@ -269,19 +269,22 @@ void main() {
       expect(t.dnsServers, isEmpty);
     });
 
-    test('a v6 address routes ::/0 into the tunnel', () {
+    test('dual stack routes both families and advertises only IPv4 DNS', () {
       final t = GlitchVpnCore.debugTunnelFamilies([
         '198.18.0.1/30',
         'fdfe:dcba:9876::1/126',
       ], disableIPv6: false);
       expect(t.addresses, ['198.18.0.1/30', 'fdfe:dcba:9876::1/126']);
-      expect(t.routes, [
-        '0.0.0.0/0',
-        '198.18.0.2/32',
-        '::/0',
-        'fdfe:dcba:9876::2/128',
-      ]);
-      expect(t.dnsServers, ['198.18.0.2', 'fdfe:dcba:9876::2']);
+      expect(t.routes, ['0.0.0.0/0', '198.18.0.2/32', '::/0']);
+      expect(t.dnsServers, ['198.18.0.2']);
+    });
+
+    test('an IPv6-only tunnel advertises the IPv6 resolver', () {
+      final t = GlitchVpnCore.debugTunnelFamilies([
+        'fdfe:dcba:9876::1/126',
+      ], disableIPv6: false);
+      expect(t.routes, ['::/0', 'fdfe:dcba:9876::2/128']);
+      expect(t.dnsServers, ['fdfe:dcba:9876::2']);
     });
 
     test('the resolver is not the interface and not a public one', () {
