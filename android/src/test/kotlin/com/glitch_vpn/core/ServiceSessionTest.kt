@@ -6,7 +6,6 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
-import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 internal class ServiceSessionTest {
@@ -18,6 +17,20 @@ internal class ServiceSessionTest {
         assertFalse(SessionKind.Tunnel.startIsReady(0))
         assertTrue(SessionKind.Proxy.startIsReady(null))
         assertFalse(SessionKind.Proxy.startIsReady(42))
+    }
+
+    @Test
+    fun eachConfirmedSwitchCanResetNotificationTrafficOnlyOnce() {
+        val session = ServiceSession<Interface>()
+        session.hold(SessionKind.Tunnel)
+        assertFalse(session.confirmNotificationSwitch(null))
+        assertTrue(session.confirmNotificationSwitch(6))
+        assertFalse(session.confirmNotificationSwitch(6))
+        assertFalse(session.confirmNotificationSwitch(5))
+        assertEquals(6L, session.notificationSwapRevision)
+        assertTrue(session.confirmNotificationSwitch(7))
+        session.hold(SessionKind.Tunnel)
+        assertEquals(0L, session.notificationSwapRevision)
     }
 
     @Test
@@ -68,19 +81,18 @@ internal class ServiceSessionTest {
     )
 
     @Test
-    fun theHeldInterfaceServesTheNextSessionBuiltFromTheSame() {
+    fun theOldDescriptorClosesBeforeTheFreshInterfaceIsHeld() {
         val session = ServiceSession<Interface>()
         val tunnel = Interface()
         session.hold(SessionKind.Tunnel, tunnel, built)
-        repeat(2) {
-            session.beginReplace()
-            val standing = session.descriptorFor(built.copy(), engineEnded = true)
-            assertSame(tunnel, standing)
-            session.hold(SessionKind.Tunnel, standing, built)
-            assertFalse(session.replacing)
-            assertEquals(0, tunnel.closes)
-        }
-        session.release()
+        session.beginReplace()
+        session.closeInterface()
+        assertFalse(session.standsFor(built))
+        assertEquals(1, tunnel.closes)
+        assertTrue(session.held)
+
+        session.hold(SessionKind.Tunnel, Interface(), built)
+        assertTrue(session.standsFor(built))
         assertEquals(1, tunnel.closes)
     }
 
@@ -125,31 +137,63 @@ internal class ServiceSessionTest {
             built.copy(apps = built.apps.copy(onlyListed = true)),
             built.copy(apps = built.apps.copy(uids = built.apps.uids + ("a" to 10_002))),
         )) {
-            assertNull(session.descriptorFor(other, engineEnded = true))
+            assertFalse(session.standsFor(other))
         }
     }
 
     @Test
-    fun theHeldInterfaceIsNotHandedOnOutsideAReplace() {
+    fun aRevokedInterfaceCannotBeReused() {
         val session = ServiceSession<Interface>()
-        assertNull(session.descriptorFor(built, engineEnded = true))
         session.hold(SessionKind.Tunnel, Interface(), built)
-        assertNull(session.descriptorFor(built, engineEnded = true))
+        session.interfaceRevoked()
+        assertFalse(session.standsFor(built))
     }
 
     @Test
-    fun anInterfaceAnEngineStillReadsOrAndroidHasRevokedIsNotHandedOn() {
+    fun aGuardChecksTheOriginalSessionAndAppUidAgainWhenTheCoreNeedsIt() {
         val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface(), built)
-        session.beginReplace()
-        assertNull(session.descriptorFor(built, engineEnded = false))
-        session.interfaceRevoked()
-        assertNull(session.descriptorFor(built, engineEnded = true))
+        val guards = SessionGuards()
+        val generation = SessionGeneration()
+        val original = generation.current
+        var effective = built
+        val matches = { session.standsFor(effective) && generation.isCurrent(original) }
+        assertTrue(guards.arm("before-uid-change", matches))
+        assertTrue(guards.arm("before-session-change", matches))
+        assertTrue(guards.confirm("before-uid-change"))
+        effective = built.copy(apps = built.apps.copy(uids = mapOf("app.example.own" to 10_099)))
+        assertFalse(guards.confirm("before-uid-change"))
+        effective = built
+        generation.begin()
+        assertFalse(guards.confirm("before-session-change"))
+    }
 
-        val next = Interface()
-        session.hold(SessionKind.Tunnel, next, built)
-        session.beginReplace()
-        assertSame(next, session.descriptorFor(built, engineEnded = true))
+    @Test
+    fun aGuardFailsClosedWhenMissingStoppedRetiredOrUnavailable() {
+        val guards = SessionGuards()
+        assertFalse(guards.confirm("absent"))
+        var stopped = false
+        assertTrue(guards.arm("stopped") {
+            if (stopped) guards.clear()
+            true
+        })
+        stopped = true
+        assertFalse(guards.confirm("stopped"))
+
+        assertTrue(guards.arm("older") { true })
+        assertTrue(guards.arm("newer") { true })
+        assertTrue(guards.confirm("older"))
+        guards.drop("older")
+        assertFalse(guards.confirm("older"))
+        assertTrue(guards.confirm("newer"))
+
+        var unavailable = false
+        assertTrue(guards.arm("unavailable") {
+            check(!unavailable)
+            true
+        })
+        unavailable = true
+        assertFalse(guards.confirm("unavailable"))
     }
 
     @Test

@@ -5,8 +5,11 @@ void main() {
   group('VpnSessionChange.tryParse', () {
     test('reads a change that failed to start', () {
       final change = VpnSessionChange.tryParse(
-        '{"phase":"failed","engine":"xray","from":"mihomo","reason":"start","text":"[Xray] Failed to start: bad"}',
+        '{"id":"abc_1","instance":"core","revision":2,"phase":"failed","engine":"xray","from":"mihomo","reason":"start","text":"[Xray] Failed to start: bad"}',
       );
+      expect(change?.id, 'abc_1');
+      expect(change?.revision, 2);
+      expect(change?.instance, 'core');
       expect(change?.phase, 'failed');
       expect(change?.engine, 'xray');
       expect(change?.from, 'mihomo');
@@ -17,7 +20,7 @@ void main() {
 
     test('a switching step has no reason', () {
       final change = VpnSessionChange.tryParse(
-        '{"phase":"switching","engine":"mihomo","from":"xray"}',
+        '{"id":"abc_1","instance":"core","revision":2,"phase":"switching","engine":"mihomo","from":"xray"}',
       );
       expect(change?.phase, 'switching');
       expect(change?.reason, isNull);
@@ -26,9 +29,26 @@ void main() {
 
     test('garbage is dropped', () {
       expect(VpnSessionChange.tryParse('not json'), isNull);
+      expect(
+        VpnSessionChange.tryParse(
+          '{"phase":"switched","engine":"xray","from":"xray"}',
+        ),
+        isNull,
+      );
+      expect(
+        VpnSessionChange.tryParse(
+          '{"id":"abc_1","instance":"core","revision":-1,"phase":"switched","engine":"xray","from":"xray"}',
+        ),
+        isNull,
+      );
       expect(VpnSessionChange.tryParse('[]'), isNull);
       expect(VpnSessionChange.tryParse('{}'), isNull);
-      expect(VpnSessionChange.tryParse('{"phase":"switching"}'), isNull);
+      expect(
+        VpnSessionChange.tryParse(
+          '{"id":"abc_1","instance":"core","revision":2,"phase":"switching"}',
+        ),
+        isNull,
+      );
     });
   });
 
@@ -37,7 +57,7 @@ void main() {
       final channel = VpnSessionChangeChannel.instance;
       channel.reset();
       final change = VpnSessionChange.tryParse(
-        '{"phase":"switched","engine":"xray","from":"xray"}',
+        '{"id":"abc_1","instance":"core","revision":2,"phase":"switched","engine":"xray","from":"xray"}',
       )!;
       channel.emit(change);
       expect(channel.value, same(change));

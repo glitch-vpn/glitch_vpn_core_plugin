@@ -18,6 +18,7 @@ enum GlitchVpnCoreFfiEventCode {
   serviceReattached(508),
   serviceGone(509),
   sessionSwap(510),
+  sessionSnapshot(511),
   statsEvent(300),
   ownTrafficEvent(304),
   statsError(301),
@@ -57,6 +58,8 @@ enum GlitchVpnCoreFfiEventCode {
         return GlitchVpnCoreFfiEventCode.serviceGone;
       case 510:
         return GlitchVpnCoreFfiEventCode.sessionSwap;
+      case 511:
+        return GlitchVpnCoreFfiEventCode.sessionSnapshot;
       case 300:
         return GlitchVpnCoreFfiEventCode.statsEvent;
       case 301:

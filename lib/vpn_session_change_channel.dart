@@ -4,20 +4,31 @@ import 'package:flutter/foundation.dart';
 
 /// One step of a change of session under a standing tunnel (event 510).
 ///
-/// [phase] is `switching`, `switched` or `failed`. [engine] is the session
-/// asked for and [from] the one that was running. [reason], only with
-/// `failed`, is `start` (then [text] says why) or `superseded`. Each
-/// `switching` is followed by its own `switched` or `failed` before the next
-/// `switching`. A stop ends the session and sends no further 510.
+/// The [id] matches a request even across replay or lost events. [revision]
+/// orders transitions within a core [instance]. Failure with reason `start`
+/// leaves the previous session running. Failure with `restore` or `interface`
+/// ends it.
 class VpnSessionChange {
+  final String id;
+  final String instance;
+  final int revision;
   final String phase;
   final String engine;
   final String from;
   final String? reason;
   final String? text;
+
+  /// The outcome was recovered from a snapshot after the core replayed its data.
+  final bool replayed;
   final DateTime at;
 
+  bool get endsSession => reason == 'restore' || reason == 'interface';
+
   const VpnSessionChange({
+    this.id = '',
+    this.instance = '',
+    this.revision = 0,
+    this.replayed = false,
     required this.phase,
     required this.engine,
     required this.from,
@@ -26,25 +37,51 @@ class VpnSessionChange {
     required this.at,
   });
 
-  static VpnSessionChange? tryParse(String json) {
+  static final _identifier = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
+
+  static VpnSessionChange? tryParse(String json, {bool replayed = false}) {
     try {
       final m = jsonDecode(json);
       if (m is! Map) return null;
-      String? field(String key) {
-        final value = (m[key] ?? '').toString().trim();
-        return value.isEmpty ? null : value;
+      final id = m['id'] as String;
+      final instance = m['instance'] as String;
+      final revision = m['revision'] as int;
+      final phase = m['phase'] as String;
+      final engine = m['engine'] as String;
+      final from = m['from'] as String;
+      final reason = m['reason'] as String?;
+      final text = m['text'] as String?;
+      const engines = {'xray', 'mihomo'};
+      if (!_identifier.hasMatch(id) ||
+          !_identifier.hasMatch(instance) ||
+          revision < 1 ||
+          !engines.contains(engine) ||
+          !engines.contains(from) ||
+          !const {'switching', 'switched', 'failed'}.contains(phase)) {
+        return null;
       }
-
-      final phase = field('phase');
-      final engine = field('engine');
-      final from = field('from');
-      if (phase == null || engine == null || from == null) return null;
+      if (phase == 'failed') {
+        if (!const {
+          'start',
+          'superseded',
+          'restore',
+          'interface',
+        }.contains(reason)) {
+          return null;
+        }
+      } else if (reason != null || text != null) {
+        return null;
+      }
       return VpnSessionChange(
+        id: id,
+        instance: instance,
+        revision: revision,
+        replayed: replayed,
         phase: phase,
         engine: engine,
         from: from,
-        reason: field('reason'),
-        text: field('text'),
+        reason: reason,
+        text: text,
         at: DateTime.now(),
       );
     } catch (_) {
