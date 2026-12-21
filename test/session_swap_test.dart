@@ -256,7 +256,7 @@ void main() {
     () async {
       await connect();
       expect(device.preparedDns, ['198.18.0.2', 'fdfe:dcba:9876::2']);
-      expect(device.preparedMtu, 1500);
+      expect(device.preparedMtu, 1420);
       expect(device.starts.single['dns'], '1.1.1.1');
       expect(device.starts.single['swap'], isNull);
     },

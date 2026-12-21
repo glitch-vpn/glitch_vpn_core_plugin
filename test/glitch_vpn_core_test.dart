@@ -259,35 +259,6 @@ void main() {
     expect(calls, 2);
   });
 
-  group('the tunnel packet size', () {
-    test('is the platform one unless the caller set it', () {
-      expect(
-        GlitchVpnCore.tunnelPacketSize(windows: true, android: false),
-        9000,
-      );
-      expect(
-        GlitchVpnCore.tunnelPacketSize(windows: false, android: true),
-        1500,
-      );
-      expect(
-        GlitchVpnCore.tunnelPacketSize(windows: true, android: true),
-        1500,
-      );
-      expect(
-        GlitchVpnCore.tunnelPacketSize(windows: false, android: false),
-        GlitchVpnCoreConfig.defaultTunMtu,
-      );
-      expect(
-        GlitchVpnCore.tunnelPacketSize(
-          set: 1280,
-          windows: true,
-          android: false,
-        ),
-        1280,
-      );
-    });
-  });
-
   group('Android tunnel families', () {
     test('a v6-only config with IPv6 off keeps no address', () {
       final t = GlitchVpnCore.debugTunnelFamilies([

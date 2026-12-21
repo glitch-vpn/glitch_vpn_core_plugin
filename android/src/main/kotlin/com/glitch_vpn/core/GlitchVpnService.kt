@@ -76,6 +76,8 @@ class GlitchVpnService : VpnService() {
         private const val NOTIF_CHANNEL_ID = "glitch_vpn_core"
         private const val NOTIF_ID = 1
         private const val TAG = "GlitchVpnService"
+        // Mirrors GlitchVpnCoreConfig.defaultTunMtu in Dart.
+        internal const val DEFAULT_TUN_MTU = 1420
         private const val INTERACTIVE_POLL_MS = 1_000L
         private const val SCREEN_OFF_POLL_MS = 15_000L
 
@@ -858,7 +860,7 @@ class GlitchVpnService : VpnService() {
         addresses = intent?.getStringArrayExtra(EXTRA_ADDRESSES)?.toList(),
         routes = intent?.getStringArrayExtra(EXTRA_ROUTES)?.toList(),
         dns = intent?.getStringArrayExtra(EXTRA_DNS),
-        mtu = intent?.getIntExtra(EXTRA_MTU, 1500) ?: 1500,
+        mtu = intent?.getIntExtra(EXTRA_MTU, DEFAULT_TUN_MTU) ?: DEFAULT_TUN_MTU,
         splitType = intent?.getStringExtra(EXTRA_SPLIT_TYPE),
         splitApps = intent?.getStringArrayExtra(EXTRA_SPLIT_APPS).orEmpty().toList(),
     )
