@@ -202,11 +202,10 @@ the new session is stopped like any other.
 
 A guarded switch under the standing tunnel keeps the interface. Another server,
 another engine and other routing rules keep it, and so does `dnsAddress`. The
-core is told that address. Android is told the tunnel's own resolvers,
-`198.18.0.2` and, when the interface has an IPv6 address,
-`fdfe:dcba:9876::2`, each with a route of its own. They are the next addresses
-on the tunnel's network, not addresses of the interface, and not in 10/8,
-172.16/12 or 192.168/16. Under a standing tunnel, new connections wait while
+core is told that address. Android is told the tunnel's own resolver,
+`198.18.0.2` when IPv4 is available or `fdfe:dcba:9876::2` on an IPv6-only
+interface. The resolver answers A and AAAA queries and has a dedicated
+route. Under a standing tunnel, new connections wait while
 the engine restarts. Applications reopen their previous connections.
 
 Another interface is needed when one of these differs:
