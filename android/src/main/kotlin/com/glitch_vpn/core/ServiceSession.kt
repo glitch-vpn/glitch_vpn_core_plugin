@@ -1,6 +1,7 @@
 package com.glitch_vpn.core
 
 import java.io.Closeable
+import java.util.concurrent.ConcurrentHashMap
 
 internal enum class SessionKind {
     Tunnel, Proxy;
@@ -15,10 +16,9 @@ internal enum class SessionKind {
  * What the service holds for its session: the kind, and the TUN descriptor,
  * which nothing else closes. The engine works on a copy of its own.
  *
- * The descriptor closes in three places only. [hold] closes it once another
- * interface stands in its place. [engineStarted] closes the one a proxy took
- * over from a tunnel. [release] closes it at the session's end. The whole
- * order of a replace is in the wiki, Getting Started, *Replacing a session*.
+ * A fresh tunnel closes the old descriptor before establishing new app rules.
+ * [engineStarted] closes it when a proxy takes over from a tunnel.
+ * [release] closes it at the session's end.
  */
 internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed: (Throwable) -> Unit = {}) {
     @Volatile var kind: SessionKind? = null
@@ -30,6 +30,15 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
     var replacing = false
         private set
 
+    var notificationSwapRevision = 0L
+        private set
+
+    fun confirmNotificationSwitch(revision: Long?): Boolean {
+        if (revision == null || revision <= notificationSwapRevision) return false
+        notificationSwapRevision = revision
+        return true
+    }
+
     val held: Boolean get() = kind != null
 
     val hasInterface: Boolean get() = descriptor != null
@@ -38,21 +47,8 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
         replacing = true
     }
 
-    /**
-     * The held descriptor when it serves the session that replaces this one,
-     * which needs [wanted]; null when that session needs an interface of its
-     * own. An engine that has not [engineEnded] still reads the held one and
-     * would take the new engine's packets.
-     */
-    fun descriptorFor(wanted: TunnelInterface, engineEnded: Boolean): Descriptor? =
-        descriptor.takeIf { replacing && engineEnded && builtFrom == wanted }
-
-    /**
-     * The held interface was built from [wanted]. A change under that tunnel
-     * does not stop the engine, so this does not ask for a replace or an end.
-     */
     fun standsFor(wanted: TunnelInterface): Boolean =
-        descriptor != null && builtFrom == wanted
+        kind == SessionKind.Tunnel && descriptor != null && builtFrom == wanted
 
     // Android can keep the old UID ranges when the package list in its handover is unchanged.
     fun hasReassignedAppUids(wanted: TunnelInterface): Boolean {
@@ -73,28 +69,29 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
      */
     fun hold(kind: SessionKind, opened: Descriptor? = null, builtFrom: TunnelInterface? = null) {
         if (opened != null && opened !== descriptor) {
-            closeDescriptor()
+            closeInterface()
             descriptor = opened
             this.builtFrom = builtFrom
         }
         this.kind = kind
         replacing = false
+        notificationSwapRevision = 0L
     }
 
     /** True when this let go of the interface of the tunnel a proxy replaced. */
     fun engineStarted(): Boolean {
         if (kind != SessionKind.Proxy || descriptor == null) return false
-        closeDescriptor()
+        closeInterface()
         return true
     }
 
     fun release() {
-        closeDescriptor()
+        closeInterface()
         kind = null
         replacing = false
     }
 
-    private fun closeDescriptor() {
+    fun closeInterface() {
         val closing = descriptor ?: return
         descriptor = null
         builtFrom = null
@@ -112,6 +109,33 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
     ): Boolean =
         kind == SessionKind.Proxy && traffic == "" &&
             (wasConnected || (!hasDartOwner && startAgeMs >= 60_000))
+}
+
+// More than one request may be armed while the core is choosing its latest request.
+internal class SessionGuards {
+    private val guards = ConcurrentHashMap<String, () -> Boolean>()
+
+    fun arm(swapId: String, matches: () -> Boolean): Boolean {
+        if (!matches()) return false
+        return guards.putIfAbsent(swapId, matches) == null
+    }
+
+    fun confirm(swapId: String): Boolean {
+        val matches = guards[swapId] ?: return false
+        return try {
+            matches() && guards[swapId] === matches
+        } catch (_: RuntimeException) {
+            false
+        } catch (_: LinkageError) {
+            false
+        }
+    }
+
+    fun drop(swapId: String) {
+        guards.remove(swapId)
+    }
+
+    fun clear() = guards.clear()
 }
 
 internal enum class NetworkFollowRegistration {

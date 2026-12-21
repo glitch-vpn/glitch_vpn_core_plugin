@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,7 +28,8 @@ const _texts = VpnNotificationTexts(
   ),
 );
 
-const _swapCapable = '{"engines":["xray","mihomo"],"features":["sessionSwap"]}';
+const _swapCapable =
+    '{"engines":["xray","mihomo"],"features":["sessionSwapId","androidSessionGuard"]}';
 
 class _Device {
   final steps = <String>[];
@@ -35,11 +37,14 @@ class _Device {
   final notificationPhases = <Map<Object?, Object?>>[];
   String engine = '';
   int session = 0;
+  int revision = 0;
   final startResults = <int>[];
   Object? preparedDns;
   Object? preparedMtu;
   Map<Object?, Object?>? checkedInterface;
   bool stands = true;
+  int interfaceChecks = 0;
+  Completer<bool>? interfaceReply;
 
   Future<Object?> onCall(MethodCall call) async {
     final args = call.arguments is Map ? call.arguments as Map : const {};
@@ -56,9 +61,10 @@ class _Device {
         steps.add('dismissIdleNotification');
       case 'showNotificationPhase':
         notificationPhases.add(args);
-      case 'tunnelStillStands':
+      case 'armSessionGuard':
+        interfaceChecks++;
         checkedInterface = args;
-        return stands;
+        return interfaceReply?.future ?? stands;
     }
     return null;
   }
@@ -80,7 +86,13 @@ class _Device {
     Map<String, dynamic>? dnsConfig,
   }) async {
     steps.add('start $id fd=$tunFd swap=${opts['swap']} dns=$dns');
-    starts.add({'id': id, 'fd': tunFd, 'swap': opts['swap'], 'dns': dns});
+    starts.add({
+      'id': id,
+      'fd': tunFd,
+      'swap': opts['swap'],
+      'swapId': opts['swapId'],
+      'dns': dns,
+    });
     final res = startResults.isEmpty ? 0 : startResults.removeAt(0);
     if (res == 0) engine = id;
     return res;
@@ -162,14 +174,37 @@ void main() {
     String? reason,
     String? text,
     String engine = 'xray',
-  }) {
-    final extra = [
-      if (reason != null) '"reason":"$reason"',
-      if (text != null) '"text":"${text.replaceAll('"', r'\"')}"',
-    ].join(',');
-    return '{"phase":"$phase","engine":"$engine","from":"xray"'
-        '${extra.isEmpty ? '' : ',$extra'}}';
-  }
+    String? id,
+    int? revision,
+    String instance = 'core',
+  }) => jsonEncode({
+    'id': id ?? device.starts.last['swapId'],
+    'instance': instance,
+    'revision': revision ?? ++device.revision,
+    'phase': phase,
+    'engine': engine,
+    'from': 'xray',
+    'reason': ?reason,
+    'text': ?text,
+  });
+
+  Future<void> snapshot({
+    String engine = 'xray',
+    String? open,
+    String? last,
+    int? revision,
+  }) => event(
+    511,
+    jsonEncode({
+      'instance': 'core',
+      'revision': revision ?? device.revision,
+      'engine': engine,
+      if (open != null) 'open': jsonDecode(open),
+      if (last != null) 'last': jsonDecode(last),
+    }),
+  );
+
+  String firstId() => device.starts.first['swapId']! as String;
 
   Future<void> sessionUp({List<String>? splitTunnelingApps}) async {
     await connect(splitTunnelingApps: splitTunnelingApps);
@@ -282,9 +317,15 @@ void main() {
       await replacing;
 
       expect(phases, ['switching', 'switched']);
+      expect(device.interfaceChecks, 1);
       expect(device.notificationPhases, [
         {'phase': 'switching', 'session': 1},
-        {'phase': 'switchEnded', 'session': 1},
+        {
+          'phase': 'switched',
+          'session': 1,
+          'swapRevision': 2,
+          'clearCountry': true,
+        },
       ]);
       expect(device.steps.where((step) => step.startsWith('stop')), isEmpty);
       expect(device.steps.where((step) => step == 'prepareTunnel'), isEmpty);
@@ -347,7 +388,7 @@ void main() {
     await untilSwapAsked(2);
     expect(device.starts.every((start) => start['swap'] == '1'), isTrue);
 
-    await event(510, change('failed', reason: 'superseded'));
+    await event(510, change('failed', id: firstId(), reason: 'superseded'));
     await event(510, change('switching', engine: 'mihomo'));
     await event(510, change('switched', engine: 'mihomo'));
     await firstEnded;
@@ -361,13 +402,13 @@ void main() {
     'an inherited change cannot end a new request for the same engine',
     () async {
       await sessionUp();
-      await event(510, change('switching'));
+      await snapshot(open: change('switching', id: 'inherited'));
 
       final replacement = connect(replace: true);
       final result = expectLater(replacement, completes);
       await untilSwapAsked();
 
-      await event(510, change('failed', reason: 'superseded'));
+      await event(510, change('failed', id: 'inherited', reason: 'superseded'));
       await event(510, change('switching'));
       await event(510, change('switched'));
       await result;
@@ -389,43 +430,33 @@ void main() {
       final second = connect(replace: true);
       final secondEnded = expectLater(second, completes);
       await untilSwapAsked(2);
-      await event(510, change('failed', reason: 'superseded'));
+      await event(510, change('failed', id: firstId(), reason: 'superseded'));
       await event(510, change('switching'));
       await event(510, change('switched'));
       await secondEnded;
     },
   );
 
-  test(
-    'a same-engine retry is refused while an unanswered swap is still waiting',
-    () async {
-      await sessionUp();
-      GlitchVpnCore.sessionChangeAnswerLimit = const Duration(milliseconds: 20);
-      device.startResults.add(2);
-      final running = Completer<String?>();
-      GlitchVpnCore.debugAskRunningEngine = (_) => running.future;
-      final firstEnded = expectLater(
-        connect(replace: true),
-        refused('SWAP_UNANSWERED'),
-      );
-      await untilSwapAsked();
-      await expectLater(
-        connect(replace: true).timeout(const Duration(seconds: 1)),
-        refused('SWAP_UNANSWERED'),
-      );
-      running.complete(device.engine);
-      await firstEnded;
-
-      await event(510, change('switching'));
-      final retry = connect(replace: true);
-      final ended = expectLater(retry, completes);
-      await untilSwapAsked(2);
-      await event(510, change('failed', reason: 'superseded'));
-      await event(510, change('switching'));
-      await event(510, change('switched'));
-      await ended;
-    },
-  );
+  test('same-engine requests settle by id without an opening', () async {
+    await windowsSessionUp();
+    device.startResults.add(2);
+    GlitchVpnCore.sessionChangeAnswerLimit = const Duration(milliseconds: 150);
+    final first = expectLater(
+      connect(replace: true),
+      refused('SWAP_SUPERSEDED'),
+    );
+    await untilSwapAsked();
+    final second = expectLater(connect(replace: true), completes);
+    await untilSwapAsked(2);
+    expect(firstId(), isNot(device.starts.last['swapId']));
+    final older = change('failed', id: firstId(), reason: 'superseded');
+    await event(510, change('switched'));
+    await event(303, '{"ipv4":"203.0.113.8"}');
+    await event(510, older);
+    await Future.wait([first, second]);
+    expect(VpnSessionChangeChannel.instance.value?.phase, 'switched');
+    expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.8');
+  });
 
   test('a dropped swap does not disable later same-engine swaps', () async {
     await windowsSessionUp();
@@ -456,16 +487,12 @@ void main() {
       await event(303, '{"ipv4":"203.0.113.5","ipv4Error":""}');
       await expectLater(
         connect(replace: true).timeout(const Duration(seconds: 1)),
-        refused(answer == 1 ? 'SWAP_FAILED' : 'SWAP_UNANSWERED'),
+        refused('SWAP_UNANSWERED'),
       );
       expect(status.value.status, VpnStatus.connected);
       expect(status.value.switching, isNull);
-      expect(replayRequested, answer == 0);
+      expect(replayRequested, isTrue);
       expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.5');
-      if (replayRequested) {
-        await event(501, '[Xray] Connected (already running)');
-        expect(VpnIpChannel.instance.value, isNull);
-      }
     });
   }
 
@@ -477,7 +504,7 @@ void main() {
 
     final retry = expectLater(connect(replace: true), completes);
     await untilSwapAsked(2);
-    await event(510, change('failed', reason: 'superseded'));
+    await event(510, change('failed', id: firstId(), reason: 'superseded'));
     await event(510, change('switching'));
     await event(510, change('switched'));
     await retry;
@@ -503,27 +530,221 @@ void main() {
     expect(status.value.switching, isNull);
   });
 
-  test('a completed replay and lost closing frame clear switching', () async {
+  for (final result in [0, 2]) {
+    test(
+      'snapshot recovers lost outcome after result $result without separate engine reads',
+      () async {
+        await windowsSessionUp();
+        device.startResults.add(result);
+        var reads = 0;
+        GlitchVpnCore.debugAskRunningEngine = (_) async {
+          reads++;
+          return '';
+        };
+        var reclaimed = false;
+        GlitchVpnCore.debugReclaimStatus = () => reclaimed = true;
+        final ended = expectLater(
+          connect(engine: VpnEngine.mihomo, replace: true),
+          completes,
+        );
+        await untilSwapAsked();
+        await event(510, change('switching', engine: 'mihomo'));
+        await event(303, '{"ipv4":"203.0.113.5"}');
+        if (result == 0) await event(508);
+        expect(reclaimed, isTrue);
+        expect(reads, 0);
+        await event(501, '[mihomo] Connected (already running)');
+        await event(303, '{"ipv4":"203.0.113.9"}');
+        final closing = change('switched', engine: 'mihomo');
+        await snapshot(engine: 'mihomo', last: closing);
+        await ended;
+        expect(status.value.status, VpnStatus.connected);
+        expect(status.value.switching, isNull);
+        expect(VpnSessionChangeChannel.instance.value?.replayed, isTrue);
+        await event(510, closing);
+        await snapshot(engine: 'xray', revision: 0);
+        expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.9');
+      },
+    );
+  }
+
+  test(
+    'only an authoritative empty snapshot ends an unanswered service session',
+    () async {
+      await windowsSessionUp();
+      device.startResults.add(2);
+      final result = expectLater(
+        connect(replace: true),
+        refused('SERVICE_NOT_RUNNING'),
+      );
+      await untilSwapAsked();
+      await event(
+        511,
+        '{"instance":"core","revision":0,"engine":"","last":{}}',
+      );
+      expect(status.value.status, VpnStatus.connected);
+      await snapshot(engine: '');
+      await result;
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, 'service stopped');
+    },
+  );
+
+  test(
+    'only a confirmed legacy replay reconciles a stop by engine query',
+    () async {
+      await windowsSessionUp();
+      GlitchVpnCore.debugEngineStop = (_) => 0;
+      var reads = 0;
+      GlitchVpnCore.debugAskRunningEngine = (_) async {
+        reads++;
+        return '';
+      };
+
+      await core.disconnect();
+      await event(508);
+      await event(511, '{"legacy":false}');
+      await event(511, '{"legacy":true,"instance":"core"}');
+      expect(status.value.status, VpnStatus.disconnecting);
+      expect(reads, 0);
+
+      await event(511, '{"legacy":true}');
+      expect(status.value.status, VpnStatus.disconnected);
+      expect(reads, 1);
+    },
+  );
+
+  test('a legacy marker cannot override a known modern service', () async {
     await windowsSessionUp();
-    var reclaimed = false;
-    GlitchVpnCore.debugReclaimStatus = () => reclaimed = true;
-    final ended = expectLater(
-      connect(replace: true).timeout(const Duration(seconds: 1)),
+    await snapshot();
+    GlitchVpnCore.debugEngineStop = (_) => 0;
+    GlitchVpnCore.debugAskRunningEngine = (_) async {
+      fail('a service with snapshots must not use legacy reconciliation');
+    };
+
+    await core.disconnect();
+    await event(508);
+    await event(511, '{"legacy":true}');
+    expect(status.value.status, VpnStatus.disconnecting);
+
+    await snapshot(engine: '');
+    expect(status.value.status, VpnStatus.disconnected);
+  });
+
+  test('a silent accepted change can finish on its deadline replay', () async {
+    await windowsSessionUp();
+    GlitchVpnCore.debugReclaimStatus = () {
+      unawaited(snapshot(last: change('switched')));
+    };
+    await connect(replace: true).timeout(const Duration(seconds: 1));
+    expect(status.value.status, VpnStatus.connected);
+    expect(VpnSessionChangeChannel.instance.value?.phase, 'switched');
+  });
+
+  test('a reattach recovers the last unanswered change', () async {
+    await windowsSessionUp();
+    device.startResults.add(2);
+    GlitchVpnCore.sessionChangeAnswerLimit = const Duration(milliseconds: 20);
+    await event(302, '{"engine":"xray","total":1}');
+    await expectLater(
+      connect(engine: VpnEngine.mihomo, replace: true),
       refused('SWAP_UNANSWERED'),
     );
-    await untilSwapAsked();
-    await event(510, change('switching'));
-    await event(303, '{"ipv4":"203.0.113.5","ipv4Error":""}');
     await event(508);
-    expect(reclaimed, isTrue);
-    await event(501, '[Xray] Connected (already running)');
-    expect(status.value.switching, isNull);
+    await event(302, '{"engine":"mihomo","total":1}');
+    await event(303, '{"ipv4":"203.0.113.9"}');
+    final closing = change('switched', engine: 'mihomo');
+    await snapshot(engine: 'mihomo', last: closing);
+    expect(VpnSessionChangeChannel.instance.value?.replayed, isTrue);
+    expect(VpnSessionChangeChannel.instance.value?.engine, 'mihomo');
+    expect(VpnServerChannel.instance.value?.engine, 'mihomo');
+    expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.9');
+  });
+
+  test(
+    'a live switch clears the previous selection if no server arrives',
+    () async {
+      await sessionUp();
+      await event(302, '{"engine":"xray","total":1}');
+      final ended = expectLater(connect(replace: true), completes);
+      await untilSwapAsked();
+      await event(510, change('switched'));
+      await ended;
+      expect(VpnSessionChangeChannel.instance.value?.replayed, isFalse);
+      expect(VpnServerChannel.instance.value, isNull);
+    },
+  );
+
+  test('one matching live outcome can finish an unanswered change', () async {
+    await sessionUp();
+    GlitchVpnCore.sessionChangeCompletionLimit = const Duration(
+      milliseconds: 40,
+    );
+    GlitchVpnCore.sessionChangeAnswerLimit = const Duration(milliseconds: 20);
+    await event(302, '{"engine":"xray","total":1}');
+    await event(303, '{"ipv4":"203.0.113.5"}');
+    final result = connect(engine: VpnEngine.mihomo, replace: true);
+    final unanswered = expectLater(
+      result,
+      throwsA(
+        isA<PlatformException>()
+            .having((error) => error.code, 'code', 'SWAP_UNANSWERED')
+            .having((error) => error.details, 'details', isA<String>()),
+      ),
+    );
+    await untilSwapAsked();
+    final opening = change('switching', engine: 'mihomo');
+    await event(510, opening);
+    GlitchVpnCore.debugReclaimStatus = () => unawaited(snapshot(open: opening));
+    await unanswered;
+
+    await event(510, change('switched', instance: 'other', engine: 'mihomo'));
+    await event(510, change('switched'));
+    await event(510, change('switched', engine: 'mihomo', revision: 1));
+    expect(VpnSessionChangeChannel.instance.value?.phase, 'switching');
+
+    await event(302, '{"engine":"mihomo","total":1}');
+    final closing = change('switched', engine: 'mihomo');
+    await event(510, closing);
+    final outcome = VpnSessionChangeChannel.instance.value!;
+    expect(outcome.phase, 'switched');
+    expect(outcome.id, firstId());
+    expect(outcome.replayed, isFalse);
+    expect(VpnServerChannel.instance.value?.engine, 'mihomo');
     expect(VpnIpChannel.instance.value, isNull);
 
-    await ended;
-    expect(status.value.status, VpnStatus.connected);
-    expect(status.value.switching, isNull);
+    await event(303, '{"ipv4":"203.0.113.9"}');
+    await event(510, closing);
+    await snapshot(engine: 'mihomo', last: closing);
+    expect(VpnSessionChangeChannel.instance.value, same(outcome));
+    expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.9');
+    expect(
+      device.notificationPhases.where((phase) => phase['phase'] == 'switched'),
+      hasLength(1),
+    );
   });
+
+  test(
+    'a replayed success resets notification traffic and keeps its country',
+    () async {
+      await sessionUp();
+      await event(303, '{"ipv4":"203.0.113.5"}');
+      final result = expectLater(connect(replace: true), completes);
+      await untilSwapAsked();
+      await event(303, '{"ipv4":"203.0.113.9"}');
+      final closing = change('switched');
+      await snapshot(last: closing);
+      await result;
+      expect(device.notificationPhases, [
+        {
+          'phase': 'switched',
+          'session': 1,
+          'swapRevision': 1,
+          'clearCountry': false,
+        },
+      ]);
+    },
+  );
 
   test('a replayed opening keeps the current waiter', () async {
     await windowsSessionUp();
@@ -532,20 +753,22 @@ void main() {
       refused('SWAP_SUPERSEDED'),
     );
     await untilSwapAsked();
-    await event(510, change('switching'));
+    final opening = change('switching');
+    await event(510, opening);
     await event(501, '[Xray] Connected (already running)');
     final second = expectLater(connect(replace: true), completes);
     await untilSwapAsked(2);
 
-    await event(510, change('switching'));
-    await event(510, change('failed', reason: 'superseded'));
+    await event(510, opening);
+    await snapshot(open: opening);
+    await event(510, change('failed', id: firstId(), reason: 'superseded'));
     await event(510, change('switching'));
     await event(510, change('switched'));
     await Future.wait([first, second]);
   });
 
   test(
-    'an ambiguous opening after replay cannot prove the older result',
+    'a lost first end does not consume the next result after replay',
     () async {
       await windowsSessionUp();
       final first = expectLater(
@@ -555,17 +778,47 @@ void main() {
       await untilSwapAsked();
       await event(510, change('switching'));
       await event(501, '[Xray] Connected (already running)');
-      final second = expectLater(
-        connect(replace: true),
-        refused('SWAP_UNANSWERED'),
-      );
+      final second = expectLater(connect(replace: true), completes);
       await untilSwapAsked(2);
-
       await event(510, change('switching'));
       await event(510, change('switched'));
       await Future.wait([first, second]);
+      final latest = VpnSessionChangeChannel.instance.value;
+      await event(510, change('switched', id: firstId()));
+      expect(VpnSessionChangeChannel.instance.value, same(latest));
     },
   );
+
+  for (final replay in [false, true]) {
+    test(
+      'failed restoration ends the session once, replay = $replay',
+      () async {
+        await sessionUp();
+        await event(303, '{"ipv4":"203.0.113.5"}');
+        final result = expectLater(
+          connect(replace: true),
+          refused('SWAP_RESTORE_FAILED'),
+        );
+        await untilSwapAsked();
+        final failure = change(
+          'failed',
+          reason: 'restore',
+          text: 'restore failed',
+        );
+        if (replay) {
+          await snapshot(engine: '', last: failure);
+        } else {
+          await event(510, failure);
+        }
+        await event(502, 'restore failed');
+        await result;
+        expect(status.value.status, VpnStatus.error);
+        expect(VpnIpChannel.instance.value, isNull);
+        expect(VpnSessionChangeChannel.instance.value, isNull);
+        expect(device.steps.where((s) => s == 'finalize'), hasLength(1));
+      },
+    );
+  }
 
   test(
     'a disconnect during a change ends it and no later change lands',
@@ -680,7 +933,7 @@ void main() {
         replacing.timeout(const Duration(seconds: 1)),
         throwsA(
           isA<PlatformException>()
-              .having((error) => error.code, 'code', 'SWAP_FAILED')
+              .having((error) => error.code, 'code', 'SWAP_RESTORE_FAILED')
               .having((error) => error.message, 'message', 'engine stopped'),
         ),
       );
@@ -697,10 +950,10 @@ void main() {
   }
 
   test(
-    'an older core is not asked, and a different app list is not either',
+    'a core without an Android guard and unmatched app rules use a fresh TUN',
     () async {
       GlitchVpnCore.debugCapabilitiesJsonProvider = () async =>
-          '{"engines":["xray","mihomo"]}';
+          '{"engines":["xray","mihomo"],"features":["sessionSwapId"]}';
       GlitchVpnCore.debugResetCapabilitiesCache();
       await sessionUp();
       final replacing = connect(replace: true);
@@ -747,7 +1000,9 @@ void main() {
     await replacing;
 
     expect(device.steps, ['start xray fd=0 swap=1 dns=1.1.1.1']);
+    expect(device.interfaceChecks, 1);
     expect(device.checkedInterface, {
+      'swapId': device.starts.single['swapId'],
       'addresses': ['198.18.0.1/30', 'fdfe:dcba:9876::1/126'],
       'routes': ['0.0.0.0/0', '198.18.0.2/32', '::/0', 'fdfe:dcba:9876::2/128'],
       'dns': device.preparedDns,
@@ -770,6 +1025,67 @@ void main() {
       expect(device.steps, contains('prepareTunnel'));
     },
   );
+
+  for (final replay in [false, true]) {
+    test(
+      'a native Android interface refusal ends the session, replay = $replay',
+      () async {
+        final apps = ['some.app'];
+        await sessionUp(splitTunnelingApps: apps);
+        final result = expectLater(
+          connect(replace: true, splitTunnelingApps: apps),
+          refused('SWAP_INTERFACE_CHANGED'),
+        );
+        await untilSwapAsked();
+        await event(510, change('switching'));
+        device.engine = '';
+        final failure = change(
+          'failed',
+          reason: 'interface',
+          text: 'VPN application rules changed',
+        );
+        if (replay) {
+          await snapshot(engine: '', last: failure);
+        } else {
+          await event(510, failure);
+        }
+        await result;
+        expect(status.value.status, VpnStatus.error);
+        expect(device.interfaceChecks, 1);
+        expect(device.steps, [
+          'start xray fd=0 swap=1 dns=1.1.1.1',
+          'finalize',
+        ]);
+        expect(
+          device.notificationPhases.map((args) => args['phase']),
+          isNot(contains('switched')),
+        );
+      },
+    );
+  }
+
+  test('Disconnect during guard arming prevents EngineStart', () async {
+    final apps = ['some.app'];
+    await sessionUp(splitTunnelingApps: apps);
+    final guard = device.interfaceReply = Completer<bool>();
+    final result = expectLater(
+      connect(replace: true, splitTunnelingApps: apps),
+      refused('REPLACE_CANCELLED'),
+    );
+    while (device.interfaceChecks == 0) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    final stopping = core.disconnect();
+    guard.complete(true);
+    await stopping;
+    await event(504);
+    await result;
+    expect(status.value.status, VpnStatus.disconnected);
+    expect(device.starts, isEmpty);
+    expect(device.steps.where((step) => step.startsWith('stop')), [
+      'stop xray',
+    ]);
+  });
 
   test('a core that does not answer leaves the running engine', () async {
     await sessionUp();

@@ -390,8 +390,9 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 result.success(null)
             }
 
-            "tunnelStillStands" -> result.success(
-                GlitchVpnService.tunnelStillStands(
+            "armSessionGuard" -> result.success(
+                GlitchVpnService.armSessionGuard(
+                    swapId = call.argument<String>("swapId") ?: "",
                     addresses = call.argument<List<String>>("addresses"),
                     routes = call.argument<List<String>>("routes"),
                     dns = call.argument<List<String>>("dns")?.toTypedArray(),
@@ -401,9 +402,15 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 ),
             )
 
+            "dropSessionGuard" -> {
+                call.argument<String>("swapId")?.let { GlitchVpnService.dropSessionGuard(it) }
+                result.success(null)
+            }
+
             // A service that is not in the foreground holds no session and no
             // notification: starting it only to finalise would be all it did.
             "stopTunnel" -> {
+                GlitchVpnService.invalidateSessionGuards(call.endedSession())
                 if (GlitchVpnService.inForeground) {
                     sendSessionEnd(GlitchVpnService.ACTION_FINALIZE, call)
                 }
@@ -420,11 +427,15 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
             "showNotificationPhase" -> {
                 when (val phase = call.argument<String>("phase")) {
-                    "connected", "switching", "switchEnded" -> GlitchVpnService.showConnectionNotification(
-                        call.endedSession(), phase,
+                    "connected", "switching", "switched", "switchEnded" -> GlitchVpnService.showConnectionNotification(
+                        call.endedSession(),
+                        phase,
+                        call.argument<Number>("swapRevision")?.toLong(),
+                        call.argument<Boolean>("clearCountry") == true,
                     )
                     "replacing" -> GlitchVpnService.beginReplace(call.endedSession())
                     "disconnecting" -> if (GlitchVpnService.sessionKind != null) {
+                        GlitchVpnService.invalidateSessionGuards(call.endedSession())
                         sendSessionEnd(GlitchVpnService.ACTION_DISCONNECTING, call)
                     }
                 }

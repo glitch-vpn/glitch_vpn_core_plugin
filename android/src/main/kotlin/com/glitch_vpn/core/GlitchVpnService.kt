@@ -103,8 +103,13 @@ class GlitchVpnService : VpnService() {
             instance?.beginReplace(session)
         }
 
-        internal fun showConnectionNotification(session: Long?, phase: String) {
-            instance?.showConnectionNotification(session, phase)
+        internal fun showConnectionNotification(
+            session: Long?,
+            phase: String,
+            swapRevision: Long?,
+            clearCountry: Boolean,
+        ) {
+            instance?.showConnectionNotification(session, phase, swapRevision, clearCountry)
         }
 
         private val headlessDisconnect = HeadlessDisconnect()
@@ -172,20 +177,30 @@ class GlitchVpnService : VpnService() {
             } catch (_: Throwable) {}
         }
 
-        /**
-         * The held interface is the one these inputs would build, including an
-         * app installed or installed again since. The core never sees that list.
-         */
-        fun tunnelStillStands(
+        internal fun armSessionGuard(
+            swapId: String,
             addresses: List<String>?,
             routes: List<String>?,
             dns: Array<String>?,
             mtu: Int,
             splitType: String?,
             splitApps: List<String>,
-        ): Boolean = instance?.matchesHeld(
-            addresses, routes, dns, mtu, splitType, splitApps,
+        ): Boolean = instance?.armSessionGuard(
+            swapId, addresses, routes, dns, mtu, splitType, splitApps,
         ) == true
+
+        @JvmStatic
+        fun confirmSessionGuard(swapId: String): Boolean =
+            instance?.sessionGuards?.confirm(swapId) == true
+
+        internal fun dropSessionGuard(swapId: String) {
+            instance?.sessionGuards?.drop(swapId)
+        }
+
+        internal fun invalidateSessionGuards(session: Long?) {
+            val service = instance ?: return
+            if (service.sessions.isEndedBy(session)) service.sessionGuards.clear()
+        }
 
         private fun channelOf(engine: FlutterEngine) =
             MethodChannel(engine.dartExecutor.binaryMessenger, GlitchVpnCorePlugin.CHANNEL_NAME)
@@ -249,6 +264,8 @@ class GlitchVpnService : VpnService() {
     // coreCalls calls it.
     private external fun nativeEngineTraffic(): String
 
+    private external fun nativeBindSessionGuard(): Boolean
+
     // Direct, not through coreCalls: callIfIdle drops a call that overlaps
     // another, and a notice must not be dropped. Returns at once. A reset
     // does nothing when no session is running.
@@ -283,6 +300,7 @@ class GlitchVpnService : VpnService() {
 
     // Delayed callbacks act only for the session that posted them.
     private val sessions = SessionGeneration()
+    private val sessionGuards = SessionGuards()
     private val sessionStops = SessionStop(sessions)
     private val revokeWatches = SessionRevokeWatch()
     private val systemStarts = SystemStartSession()
@@ -736,11 +754,12 @@ class GlitchVpnService : VpnService() {
             override fun run() {
                 val tick = this
                 val wasConnected = connected
+                val swapRevision = heldSession.notificationSwapRevision
                 val reading = coreCalls.callIfIdle(::nativeEngineTraffic) { raw ->
                     mainHandler.post {
                         // Not the session: keep-alive ends at disconnecting,
                         // before the session does.
-                        if (keepAliveRunnable !== tick) return@post
+                        if (keepAliveRunnable !== tick || swapRevision != heldSession.notificationSwapRevision) return@post
                         if (heldSession.shouldFinalizeProxy(
                             traffic = raw,
                             wasConnected = wasConnected,
@@ -844,16 +863,31 @@ class GlitchVpnService : VpnService() {
         splitApps = intent?.getStringArrayExtra(EXTRA_SPLIT_APPS).orEmpty().toList(),
     )
 
-    internal fun matchesHeld(
+    private fun armSessionGuard(
+        swapId: String,
         addresses: List<String>?,
         routes: List<String>?,
         dns: Array<String>?,
         mtu: Int,
         splitType: String?,
         splitApps: List<String>,
-    ): Boolean = heldSession.standsFor(
-        interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps),
-    )
+    ): Boolean = try {
+        val session = sessions.current
+        val wanted = interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)
+        if (!heldSession.standsFor(wanted) || !nativeBindSessionGuard()) {
+            false
+        } else {
+            sessionGuards.arm(swapId) {
+                prepare(this) == null &&
+                    heldSession.standsFor(interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)) &&
+                    sessions.isCurrent(session) && !disconnecting && instance === this
+            }
+        }
+    } catch (_: RuntimeException) {
+        false
+    } catch (_: LinkageError) {
+        false
+    }
 
     private fun interfaceFrom(
         addresses: List<String>?,
@@ -888,12 +922,12 @@ class GlitchVpnService : VpnService() {
                 Log.w(TAG, "Whitelist has no eligible app; routing every app but this one")
             }
             val engineEnded = intent?.getBooleanExtra(EXTRA_ENGINE_ENDED, false) == true
-            heldSession.descriptorFor(wanted, engineEnded)?.let { standing ->
-                Log.i(TAG, "The held interface serves the next session")
-                return holdSession(intent, SessionKind.Tunnel, standing, wanted)
-            }
             check(!heldSession.hasReassignedAppUids(wanted)) {
                 "App UIDs changed while the VPN interface was held"
+            }
+            if (heldSession.hasInterface) {
+                check(engineEnded) { "The previous engine has not released the TUN" }
+                heldSession.closeInterface()
             }
             // fdsan: keep the PFD (no detachFd) - Java retains ownership; Go
             // dup()s the raw fd and closes only its copy; ServiceSession closes
@@ -977,6 +1011,7 @@ class GlitchVpnService : VpnService() {
 
     private fun beginReplace(session: Long?) {
         if (!sessions.isEndedBy(session) || !heldSession.held || disconnecting || finalized) return
+        sessionGuards.clear()
         heldSession.beginReplace()
         stopKeepAliveUpdates()
         resetConnectionState(switching = true)
@@ -1146,6 +1181,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun showDisconnecting() {
+        sessionGuards.clear()
         disconnecting = true
         switching = false
         stopKeepAliveUpdates()
@@ -1184,12 +1220,14 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun beginSession(): Long {
+        sessionGuards.clear()
         val session = sessions.begin()
         revokeWatches.cancelUnless(session)
         return session
     }
 
     private fun endSession() {
+        sessionGuards.clear()
         switching = false
         val ended = sessions.current
         sessions.end()
@@ -1284,6 +1322,7 @@ class GlitchVpnService : VpnService() {
         // Binder thread. The session Android revoked is the one current now,
         // not the one current when the post runs: a new tunnel may have started.
         heldSession.interfaceRevoked()
+        sessionGuards.clear()
         val session = sessions.current
         mainHandler.post { disconnectForRevoke(session) }
     }
@@ -1380,12 +1419,25 @@ class GlitchVpnService : VpnService() {
         headlessDisconnect.finished()
     }
 
-    private fun showConnectionNotification(session: Long?, phase: String) {
+    private fun showConnectionNotification(
+        session: Long?,
+        phase: String,
+        swapRevision: Long?,
+        clearCountry: Boolean,
+    ) {
         if (!sessions.isEndedBy(session) || !heldSession.held || heldSession.replacing || disconnecting || finalized) {
             return
         }
+        if (phase == "switched") {
+            if (!heldSession.confirmNotificationSwitch(swapRevision)) return
+            connectedSinceMs = System.currentTimeMillis()
+            startTrafficCount()
+            statsLine = ""
+            link = null
+            if (clearCountry) countryLine = ""
+        }
         switching = phase == "switching"
-        if (phase == "connected") markConnected()
+        if (phase == "connected" || phase == "switched") markConnected()
         if (inForeground) refreshNotification()
     }
 
