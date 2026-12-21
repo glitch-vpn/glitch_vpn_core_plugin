@@ -1,20 +1,25 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:glitch_vpn_core/src/session_change_protocol.dart';
 
 /// One step of a change of session under a standing tunnel (event 510).
 ///
 /// The [id] matches a request even across replay or lost events. [revision]
-/// orders transitions within a core [instance]. Failure with reason `start`
-/// leaves the previous session running. Failure with `restore` or `interface`
-/// ends it.
+/// orders transitions within a core [instance].
 class VpnSessionChange {
   final String id;
   final String instance;
   final int revision;
+
+  /// One of `switching`, `switched`, or `failed`.
   final String phase;
   final String engine;
   final String from;
+
+  /// A `failed` change has a reason. `start` leaves the previous session
+  /// running, `superseded` means a later request took over, and `restore` or
+  /// `interface` ends the session.
   final String? reason;
   final String? text;
 
@@ -37,8 +42,6 @@ class VpnSessionChange {
     required this.at,
   });
 
-  static final _identifier = RegExp(r'^[A-Za-z0-9_-]{1,64}$');
-
   static VpnSessionChange? tryParse(String json, {bool replayed = false}) {
     try {
       final m = jsonDecode(json);
@@ -51,12 +54,11 @@ class VpnSessionChange {
       final from = m['from'] as String;
       final reason = m['reason'] as String?;
       final text = m['text'] as String?;
-      const engines = {'xray', 'mihomo'};
-      if (!_identifier.hasMatch(id) ||
-          !_identifier.hasMatch(instance) ||
+      if (!sessionChangeIdentifier.hasMatch(id) ||
+          !sessionChangeIdentifier.hasMatch(instance) ||
           revision < 1 ||
-          !engines.contains(engine) ||
-          !engines.contains(from) ||
+          !sessionEngineNames.contains(engine) ||
+          !sessionEngineNames.contains(from) ||
           !const {'switching', 'switched', 'failed'}.contains(phase)) {
         return null;
       }
