@@ -94,14 +94,19 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   traffic, 400/401 logs, 402 conn, 500–507 engine lifecycle, 508 service
   reattached (the client subscribed to the service again), 509 service gone
   (its process ended), 510 session change (`switching` / `switched` /
-  `failed`), 600 hotspot sharing, 601 traffic block. Payload shapes live in
+  `failed`), 511 session snapshot, 600 hotspot sharing, 601 traffic block. Payload shapes live in
   the core's `CLAUDE.md` §4 — that table is canonical.
 - On reattach (hot restart, app relaunch over a live tunnel, Windows service)
   the core **replays** connected + 302 + 303 + stats when the status port is
   registered — `initialize()` is all an app needs to restore state.
 - 508 and 509 are facts about the Windows service, not about a session.
-  `_reconcileSession` asks the service which engine runs and decides, under
-  the transition lock. Result 2 of `EngineStart` and `EngineIsRunning` is a
+  With `sessionSwapId`, 508 and an unanswered swap request ask for the
+  session owner's 511. It carries the running engine, open change and last
+  outcome at one revision. A successful reply from a legacy service yields
+  `{"legacy":true}` in place of a snapshot. Missing replies leave the outcome
+  unknown. Older libraries and confirmed legacy services use
+  `_reconcileSession` under the transition lock. Result 2 of `EngineStart`
+  and `EngineIsRunning` is a
   service that did not answer; `ActiveEngine` reads it as no engine, so no
   session is ended on its word.
 - Proxy mode (`proxyPort`) has no TUN and no elevation.
@@ -115,11 +120,12 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   start without one; on Android `initialize()` sets `xray.location.asset` to a
   private no-backup dir so a connect without `geoAssetsDir` still has a home.
 - Android `prepareTunnel` returns a TUN fd; the whole app package is excluded
-  from the VPN (`addDisallowedApplication`; in whitelist mode by being left off
-  the allowed list, with a fallback to the disallowed list when no listed app
-  is installed: `addAllowedApplication` accepts an absent package and adds no
-  rule), so in-app HTTP does **not** traverse the tunnel — external-IP
-  resolution happens core-side for this reason.
+  from the VPN (`addDisallowedApplication`; in whitelist mode by leaving its UID
+  out of the allowed list, with a fallback to the disallowed list when no
+  eligible app is installed). An app rule the builder refuses fails the start.
+  The service checks the resolved application rules around establishment before
+  it records the interface for reuse. In-app HTTP stays outside the tunnel, so
+  external-IP resolution happens core-side.
 - Android starts the VpnService by itself (always-on, a sticky restart after
   the process died). That start never establishes a TUN: the app's
   system-start handler (`registerSystemStartHandler`) connects in a headless
@@ -132,13 +138,24 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   computed in one place, `sessionPhase`, and each change is broadcast to the
   app's own package.
 - `connect(replace: true)` is the one way from a running session to another.
-  Where the loaded core reports `sessionSwap` and the standing tunnel can
-  carry the new session, `EngineStart` is asked with `swap=1` and no new
-  descriptor: no stop, no Windows hold, the status stays `connected`, and
-  `VpnStatusUpdate.switching` names the target until event 510 ends the
-  change. Otherwise the order is the stop, the Android descriptor generation,
-  and the Windows hold, in `wiki/Getting-Started.md`, *Replacing a session*.
-  The core's events name no session: those between the old engine's stop and
+  With `sessionSwapId` and an unchanged interface, `EngineStart` receives
+  `swap=1`, a unique `swapId` and no new descriptor. The core closes the
+  old engine and its connections before starting the next one. New flows
+  wait in the tunnel. Event 510 echoes the request ID. A client matches
+  results by ID and orders them by revision within a controller instance.
+  A `start` failure leaves the old configuration running. A `restore` or
+  `interface` failure ends the session. Android's `androidSessionGuard`
+  confirms the request and re-resolves app UIDs before the core admits traffic
+  to a new or restored engine. A terminal failure also asks the service
+  through JNI to close the descriptor from the request's service generation,
+  including when no Dart isolate is present. The reserved Android 502
+  payload `{"androidTerminalSwap":true}` can arrive without its terminal
+  510. Dart leaves cleanup to the service. It reads the error from a tracked
+  510 or an empty 511 for the current core instance and revision. Only a
+  successful change clears the country in the Android notification.
+  The fallback uses the stop, Android descriptor generation and Windows
+  hold in `wiki/Getting-Started.md`, *Replacing a session*. Its lifecycle
+  events between the old engine's stop and
   the new engine's start are the old one's, and an end sent to the Android
   service carries its session's number (`SessionGeneration`). On that path
   Windows asks the service for a hold
