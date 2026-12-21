@@ -113,17 +113,18 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
 
 // More than one request may be armed while the core is choosing its latest request.
 internal class SessionGuards {
-    private val guards = ConcurrentHashMap<String, () -> Boolean>()
+    private class Guard(val generation: Long, val matches: () -> Boolean)
+    private val guards = ConcurrentHashMap<String, Guard>()
 
-    fun arm(swapId: String, matches: () -> Boolean): Boolean {
+    fun arm(swapId: String, generation: Long, matches: () -> Boolean): Boolean {
         if (!matches()) return false
-        return guards.putIfAbsent(swapId, matches) == null
+        return guards.putIfAbsent(swapId, Guard(generation, matches)) == null
     }
 
     fun confirm(swapId: String): Boolean {
-        val matches = guards[swapId] ?: return false
+        val guard = guards[swapId] ?: return false
         return try {
-            matches() && guards[swapId] === matches
+            guard.matches() && guards[swapId] === guard
         } catch (_: RuntimeException) {
             false
         } catch (_: LinkageError) {
@@ -133,6 +134,13 @@ internal class SessionGuards {
 
     fun drop(swapId: String) {
         guards.remove(swapId)
+    }
+
+    fun finish(swapId: String, sessions: SessionGeneration, post: (() -> Unit) -> Unit, finalize: () -> Unit) {
+        val guard = guards.remove(swapId) ?: return
+        post {
+            if (sessions.isCurrent(guard.generation)) finalize()
+        }
     }
 
     fun clear() = guards.clear()

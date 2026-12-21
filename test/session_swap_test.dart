@@ -11,6 +11,7 @@ import 'package:glitch_vpn_core/vpn_stats_channel.dart';
 import 'package:glitch_vpn_core/vpn_status_channel.dart';
 
 const _channel = MethodChannel('glitch_vpn_core');
+const _androidTerminalSwapStatus = '{"androidTerminalSwap":true}';
 
 const _texts = VpnNotificationTexts(
   title: 'title',
@@ -35,6 +36,7 @@ class _Device {
   final steps = <String>[];
   final starts = <Map<String, Object?>>[];
   final notificationPhases = <Map<Object?, Object?>>[];
+  final droppedGuards = <Object?>[];
   String engine = '';
   int session = 0;
   int revision = 0;
@@ -65,6 +67,8 @@ class _Device {
         interfaceChecks++;
         checkedInterface = args;
         return interfaceReply?.future ?? stands;
+      case 'dropSessionGuard':
+        droppedGuards.add(args['swapId']);
     }
     return null;
   }
@@ -614,22 +618,25 @@ void main() {
     },
   );
 
-  test('a legacy marker cannot override a known modern service', () async {
-    await windowsSessionUp();
-    await snapshot();
-    GlitchVpnCore.debugEngineStop = (_) => 0;
-    GlitchVpnCore.debugAskRunningEngine = (_) async {
-      fail('a service with snapshots must not use legacy reconciliation');
-    };
+  test(
+    'a legacy marker cannot override a service with session replay',
+    () async {
+      await windowsSessionUp();
+      await snapshot();
+      GlitchVpnCore.debugEngineStop = (_) => 0;
+      GlitchVpnCore.debugAskRunningEngine = (_) async {
+        fail('a service with snapshots must not use legacy reconciliation');
+      };
 
-    await core.disconnect();
-    await event(508);
-    await event(511, '{"legacy":true}');
-    expect(status.value.status, VpnStatus.disconnecting);
+      await core.disconnect();
+      await event(508);
+      await event(511, '{"legacy":true}');
+      expect(status.value.status, VpnStatus.disconnecting);
 
-    await snapshot(engine: '');
-    expect(status.value.status, VpnStatus.disconnected);
-  });
+      await snapshot(engine: '');
+      expect(status.value.status, VpnStatus.disconnected);
+    },
+  );
 
   test('a silent accepted change can finish on its deadline replay', () async {
     await windowsSessionUp();
@@ -810,12 +817,12 @@ void main() {
         } else {
           await event(510, failure);
         }
-        await event(502, 'restore failed');
+        await event(502, _androidTerminalSwapStatus);
         await result;
         expect(status.value.status, VpnStatus.error);
         expect(VpnIpChannel.instance.value, isNull);
         expect(VpnSessionChangeChannel.instance.value, isNull);
-        expect(device.steps.where((s) => s == 'finalize'), hasLength(1));
+        expect(device.steps.where((s) => s == 'finalize'), isEmpty);
       },
     );
   }
@@ -1052,10 +1059,8 @@ void main() {
         await result;
         expect(status.value.status, VpnStatus.error);
         expect(device.interfaceChecks, 1);
-        expect(device.steps, [
-          'start xray fd=0 swap=1 dns=1.1.1.1',
-          'finalize',
-        ]);
+        expect(device.droppedGuards, isEmpty);
+        expect(device.steps, ['start xray fd=0 swap=1 dns=1.1.1.1']);
         expect(
           device.notificationPhases.map((args) => args['phase']),
           isNot(contains('switched')),
@@ -1063,6 +1068,76 @@ void main() {
       },
     );
   }
+
+  test(
+    'a terminal event for another Android owner cannot finalize the current session',
+    () async {
+      await sessionUp();
+      GlitchVpnCore.debugResetInitialization();
+      status.emit(VpnStatus.disconnected);
+      await GlitchVpnCore.initialize();
+      expect(status.value.status, VpnStatus.connected);
+      final stepCount = device.steps.length;
+
+      await event(
+        510,
+        change(
+          'failed',
+          id: 'previous-owner',
+          reason: 'restore',
+          text: 'restore failed',
+        ),
+      );
+      await event(502, _androidTerminalSwapStatus);
+
+      expect(device.steps.skip(stepCount), isNot(contains('finalize')));
+      expect(status.value.status, VpnStatus.connected);
+    },
+  );
+
+  test(
+    'a terminal 502 on its own cannot finalize a fresh Android session',
+    () async {
+      await sessionUp();
+      GlitchVpnCore.debugResetInitialization();
+      status.emit(VpnStatus.disconnected);
+      await GlitchVpnCore.initialize();
+      await event(500);
+      await event(501);
+      final stepCount = device.steps.length;
+
+      await event(502, _androidTerminalSwapStatus);
+
+      expect(device.steps.skip(stepCount), isNot(contains('finalize')));
+      expect(status.value.status, VpnStatus.connected);
+
+      await event(502, 'restore failed');
+      expect(device.steps.skip(stepCount), contains('finalize'));
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, 'restore failed');
+    },
+  );
+
+  test(
+    'an older Android terminal replay cannot settle a pending swap',
+    () async {
+      await sessionUp();
+      final replacing = connect(replace: true);
+      await untilSwapAsked();
+      await event(510, change('switching'));
+      final older = change('failed', id: 'older-swap', reason: 'restore');
+
+      await event(510, older);
+      await snapshot(engine: '', last: older);
+
+      expect(status.value.status, VpnStatus.connected);
+      expect(status.value.switching, 'xray');
+      await event(510, change('switched'));
+      await replacing;
+      expect(status.value.status, VpnStatus.connected);
+      expect(device.steps, isNot(contains('finalize')));
+    },
+  );
 
   test('Disconnect during guard arming prevents EngineStart', () async {
     final apps = ['some.app'];

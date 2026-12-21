@@ -195,6 +195,17 @@ class GlitchVpnService : VpnService() {
         fun confirmSessionGuard(swapId: String): Boolean =
             instance?.sessionGuards?.confirm(swapId) == true
 
+        @JvmStatic
+        fun finishSessionGuard(swapId: String) {
+            val service = instance ?: return
+            service.sessionGuards.finish(swapId, service.sessions, { service.mainHandler.post(it) }) {
+                if (instance === service && service.heldSession.kind == SessionKind.Tunnel &&
+                    !service.heldSession.replacing) {
+                    service.handleActionFinalize()
+                }
+            }
+        }
+
         internal fun dropSessionGuard(swapId: String) {
             instance?.sessionGuards?.drop(swapId)
         }
@@ -879,7 +890,7 @@ class GlitchVpnService : VpnService() {
         if (!heldSession.standsFor(wanted) || !nativeBindSessionGuard()) {
             false
         } else {
-            sessionGuards.arm(swapId) {
+            sessionGuards.arm(swapId, session) {
                 prepare(this) == null &&
                     heldSession.standsFor(interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)) &&
                     sessions.isCurrent(session) && !disconnecting && instance === this

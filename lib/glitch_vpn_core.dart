@@ -1893,6 +1893,7 @@ class GlitchVpnCore {
   static String? _swapInstance;
   static String? _retiredInstance;
   static int _swapRevision = -1;
+  static const _androidTerminalSwapStatus = '{"androidTerminalSwap":true}';
   static bool _sessionChangeStopped = false;
   static bool _replayPending = false;
   static Timer? _inheritedDeadline;
@@ -2078,11 +2079,14 @@ class GlitchVpnCore {
   static Future<void> _failSession(
     String reason, {
     bool interfaceRejected = false,
+    bool platformOwnsCleanup = false,
   }) async {
     _clearStopPending();
     _activeTunnel = null;
     VpnStatusChannel.instance.emit(VpnStatus.error, reason: reason);
-    final cleanup = _stopSessionSilently();
+    final cleanup = platformOwnsCleanup
+        ? Future<void>.value()
+        : _stopSessionSilently();
     _cancelSessionChanges(
       failureText: reason,
       cleanup: cleanup,
@@ -2096,7 +2100,9 @@ class GlitchVpnCore {
     VpnSessionChange event, {
     bool replay = false,
   }) async {
-    if (event.phase != 'switching') unawaited(_dropSessionGuard(event.id));
+    if (event.phase != 'switching' && !event.endsSession) {
+      unawaited(_dropSessionGuard(event.id));
+    }
     if (_sessionChangeStopped ||
         !_sessionHeld ||
         event.instance == _retiredInstance) {
@@ -2149,6 +2155,7 @@ class GlitchVpnCore {
       await _failSession(
         event.text ?? event.reason!,
         interfaceRejected: event.reason == 'interface',
+        platformOwnsCleanup: _isAndroid,
       );
       return;
     }
@@ -2203,12 +2210,17 @@ class GlitchVpnCore {
         final last = snapshot.last;
         if (last?.endsSession == true) {
           final failure = last!;
+          if (_isAndroid) {
+            await _applySessionChange(failure, replay: true);
+            return;
+          }
           _swapInstance = snapshot.instance;
           _swapRevision = snapshot.revision;
           VpnSessionChangeChannel.instance.emit(failure);
           await _failSession(
             failure.text ?? failure.reason!,
             interfaceRejected: failure.reason == 'interface',
+            platformOwnsCleanup: _isAndroid,
           );
         } else if (_replayPending && _sessionInService) {
           await _endSessionOfStoppedService();
@@ -3661,6 +3673,7 @@ class GlitchVpnCore {
         break;
 
       case GlitchVpnCoreFfiEventCode.engineError:
+        if (_isAndroid && reason == _androidTerminalSwapStatus) break;
         if (_stopReportOwed && !await _sessionFailed()) break;
         if (curr == VpnStatus.error &&
             VpnStatusChannel.instance.value.reason == reason) {
@@ -4665,7 +4678,7 @@ class _SessionSnapshot {
     this.last,
   );
 
-  const _SessionSnapshot.legacy() : this('', 0, '', null, null);
+  const _SessionSnapshot.withoutReplay() : this('', 0, '', null, null);
 
   bool get isLegacy => instance.isEmpty;
 
@@ -4673,7 +4686,7 @@ class _SessionSnapshot {
     try {
       final data = jsonDecode(raw) as Map;
       if (data.length == 1 && data['legacy'] == true) {
-        return const _SessionSnapshot.legacy();
+        return const _SessionSnapshot.withoutReplay();
       }
       final instance = data['instance'] as String;
       final revision = data['revision'] as int;
