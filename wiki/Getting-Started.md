@@ -86,9 +86,7 @@ the core accepts can still fail afterwards — a bad link, missing geo files,
 a failed handshake — and that failure arrives on `onStatusChanged` only.
 
 `configure(tunMtu:)` or `GlitchVpnCoreConfig.tunMtu` sets the tunnel's packet
-size. Left unset, the plugin uses 9000 on Windows, 1500 on Android and 1420
-elsewhere, and that one value is what the core and the Android interface are
-given.
+size. The default is 1420.
 
 `initialize()` does no network I/O and no work you have to sequence around. It
 also restores state: called over a session that is still up — after a hot
@@ -215,7 +213,7 @@ Another interface is needed when one of these differs:
 * the split tunnel: its kind, its apps, or one of those apps installed or
   installed again since the interface was established
 * `disableIPv6`, which takes the IPv6 address and route off the interface
-* `tunMtu`, or the platform packet size when `tunMtu` is left unset
+* `tunMtu`, which defaults to 1420
 * `localNetworksDirect`, which the core refuses to change under the standing
   tunnel
 

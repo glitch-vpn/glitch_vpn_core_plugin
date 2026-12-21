@@ -589,13 +589,11 @@ class _CoreTestPageState extends State<CoreTestPage> {
       final proxyPort = _proxyMode
           ? (int.tryParse(_proxyPortCtrl.text.trim()) ?? 10808)
           : null;
-      final mtuText = _tunMtuCtrl.text.trim();
-      final mtu = int.tryParse(mtuText);
+      final mtu = int.tryParse(_tunMtuCtrl.text.trim());
       GlitchVpnCore.instance.configure(
         logLevel: 3,
         dnsAddress: '1.1.1.1',
-        tunMtu: mtu,
-        usePlatformTunMtu: mtuText.isEmpty || mtu == null,
+        tunMtu: mtu ?? GlitchVpnCoreConfig.defaultTunMtu,
       );
       await GlitchVpnCore.instance.connect(
         engine: _engine,
@@ -1289,8 +1287,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
               border: OutlineInputBorder(),
               isDense: true,
               labelText: 'tunMtu',
-              helperText:
-                  'empty is the platform size: 9000 Windows, 1500 Android, 1420 elsewhere',
+              helperText: 'Default: 1420',
             ),
           ),
           const SizedBox(height: 8),

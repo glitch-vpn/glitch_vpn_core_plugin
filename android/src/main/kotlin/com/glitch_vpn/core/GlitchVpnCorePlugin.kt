@@ -396,7 +396,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     addresses = call.argument<List<String>>("addresses"),
                     routes = call.argument<List<String>>("routes"),
                     dns = call.argument<List<String>>("dns")?.toTypedArray(),
-                    mtu = call.argument<Int>("mtu") ?: 1500,
+                    mtu = call.argument<Int>("mtu") ?: GlitchVpnService.DEFAULT_TUN_MTU,
                     splitType = call.argument<String>("splitType"),
                     splitApps = call.argument<List<String>>("splitApps").orEmpty(),
                 ),

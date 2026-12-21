@@ -25,17 +25,14 @@ const String coreGoModuleNoticesAsset =
 
 /// Plugin-wide defaults; per-call [connect] args override them.
 class GlitchVpnCoreConfig {
-  /// Packet size where the platform has none of its own: not Windows, not
-  /// Android. [GlitchVpnCore.tunnelPacketSize] is what a tunnel actually uses.
+  /// Default tunnel MTU. Android's GlitchVpnService.DEFAULT_TUN_MTU mirrors it.
   static const int defaultTunMtu = 1420;
   static const int defaultTunUdpTimeoutSeconds = 30;
 
   final int logLevel;
   final String dnsAddress;
 
-  /// Tunnel packet size. Null is the platform's, from
-  /// [GlitchVpnCore.tunnelPacketSize].
-  final int? tunMtu;
+  final int tunMtu;
   final int tunUdpTimeoutSeconds;
   final SplitTunnelingType splitTunnelingType;
   final List<String> splitTunnelingApps;
@@ -43,7 +40,7 @@ class GlitchVpnCoreConfig {
   const GlitchVpnCoreConfig({
     this.logLevel = 0,
     this.dnsAddress = '1.1.1.1',
-    this.tunMtu,
+    this.tunMtu = defaultTunMtu,
     this.tunUdpTimeoutSeconds = defaultTunUdpTimeoutSeconds,
     this.splitTunnelingType = SplitTunnelingType.blacklist,
     this.splitTunnelingApps = const <String>[],
@@ -876,12 +873,10 @@ class GlitchVpnCore {
 
   GlitchVpnCoreConfig get config => _config;
 
-  /// [usePlatformTunMtu] clears a packet size set earlier. [tunMtu] sets one.
   void configure({
     int? logLevel,
     String? dnsAddress,
     int? tunMtu,
-    bool usePlatformTunMtu = false,
     int? tunUdpTimeoutSeconds,
     SplitTunnelingType? splitTunnelingType,
     List<String>? splitTunnelingApps,
@@ -889,7 +884,7 @@ class GlitchVpnCore {
     _config = GlitchVpnCoreConfig(
       logLevel: logLevel ?? _config.logLevel,
       dnsAddress: dnsAddress ?? _config.dnsAddress,
-      tunMtu: usePlatformTunMtu ? null : (tunMtu ?? _config.tunMtu),
+      tunMtu: tunMtu ?? _config.tunMtu,
       tunUdpTimeoutSeconds:
           tunUdpTimeoutSeconds ?? _config.tunUdpTimeoutSeconds,
       splitTunnelingType: splitTunnelingType ?? _config.splitTunnelingType,
@@ -1633,17 +1628,6 @@ class GlitchVpnCore {
   static const _tunAddressV6 = 'fdfe:dcba:9876::1/126';
   static const _tunResolverV4 = '198.18.0.2';
   static const _tunResolverV6 = 'fdfe:dcba:9876::2';
-
-  /// The tunnel's packet size. [set] is the caller's `tunMtu`; null is the
-  /// platform's: 9000 on Windows, 1500 on Android, [GlitchVpnCoreConfig.defaultTunMtu]
-  /// elsewhere. One value for the core and for Android's interface.
-  @visibleForTesting
-  static int tunnelPacketSize({int? set, bool? windows, bool? android}) {
-    if (set != null) return set;
-    if (android ?? _isAndroid) return 1500;
-    if (windows ?? _isWindows) return 9000;
-    return GlitchVpnCoreConfig.defaultTunMtu;
-  }
 
   /// The TUN's addresses, routes and resolvers on Android. IPv6 is routed
   /// into the tunnel when the tunnel has a v6 address and [disableIPv6] is
@@ -2503,7 +2487,7 @@ class GlitchVpnCore {
           proxy: proxyPort != null,
           wanted: _tunnelSpec(
             disableIPv6: routing?.disableIPv6 ?? false,
-            mtu: tunnelPacketSize(set: _config.tunMtu),
+            mtu: _config.tunMtu,
             splitType: splitTunnelingType ?? _config.splitTunnelingType,
             apps: splitTunnelingApps ?? _config.splitTunnelingApps,
           ),
@@ -3125,7 +3109,7 @@ class GlitchVpnCore {
 
     final effectiveDns = (dnsAddress ?? _config.dnsAddress).trim();
     final effectiveLog = logLevel ?? _config.logLevel;
-    final effectiveTunMtu = tunnelPacketSize(set: _config.tunMtu);
+    final effectiveTunMtu = _config.tunMtu;
     final effectiveTunUdpTimeoutSeconds = _config.tunUdpTimeoutSeconds;
     final effectiveSplitType = splitTunnelingType ?? _config.splitTunnelingType;
     final effectiveSplitApps = splitTunnelingApps ?? _config.splitTunnelingApps;
@@ -3260,7 +3244,7 @@ class GlitchVpnCore {
 
     final effectiveDns = (dnsAddress ?? _config.dnsAddress).trim();
     final effectiveLog = logLevel ?? _config.logLevel;
-    final effectiveTunMtu = tunnelPacketSize(set: _config.tunMtu);
+    final effectiveTunMtu = _config.tunMtu;
     final effectiveTunUdpTimeoutSeconds = _config.tunUdpTimeoutSeconds;
     final effectiveSplitType = splitTunnelingType ?? _config.splitTunnelingType;
     final effectiveSplitApps = splitTunnelingApps ?? _config.splitTunnelingApps;
