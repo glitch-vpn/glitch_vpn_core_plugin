@@ -158,8 +158,8 @@ internal class ServiceSessionTest {
         val original = generation.current
         var effective = built
         val matches = { session.standsFor(effective) && generation.isCurrent(original) }
-        assertTrue(guards.arm("before-uid-change", matches))
-        assertTrue(guards.arm("before-session-change", matches))
+        assertTrue(guards.arm("before-uid-change", original, matches))
+        assertTrue(guards.arm("before-session-change", original, matches))
         assertTrue(guards.confirm("before-uid-change"))
         effective = built.copy(apps = built.apps.copy(uids = mapOf("app.example.own" to 10_099)))
         assertFalse(guards.confirm("before-uid-change"))
@@ -173,27 +173,65 @@ internal class ServiceSessionTest {
         val guards = SessionGuards()
         assertFalse(guards.confirm("absent"))
         var stopped = false
-        assertTrue(guards.arm("stopped") {
+        assertTrue(guards.arm("stopped", 1) {
             if (stopped) guards.clear()
             true
         })
         stopped = true
         assertFalse(guards.confirm("stopped"))
 
-        assertTrue(guards.arm("older") { true })
-        assertTrue(guards.arm("newer") { true })
+        assertTrue(guards.arm("older", 1) { true })
+        assertTrue(guards.arm("newer", 1) { true })
         assertTrue(guards.confirm("older"))
         guards.drop("older")
         assertFalse(guards.confirm("older"))
         assertTrue(guards.confirm("newer"))
 
         var unavailable = false
-        assertTrue(guards.arm("unavailable") {
+        assertTrue(guards.arm("unavailable", 1) {
             check(!unavailable)
             true
         })
         unavailable = true
         assertFalse(guards.confirm("unavailable"))
+    }
+
+    @Test
+    fun aTerminalGuardClosesItsInterfaceWithoutCheckingAppsAgain() {
+        val guards = SessionGuards()
+        val generations = SessionGeneration()
+        val session = ServiceSession<Interface>()
+        val tunnel = Interface()
+        session.hold(SessionKind.Tunnel, tunnel)
+        var checks = 0
+        assertTrue(guards.arm("swap", generations.current) { ++checks == 1 })
+        val pending = mutableListOf<() -> Unit>()
+        guards.finish("swap", generations, { pending.add(it) }, session::release)
+        guards.finish("swap", generations, { pending.add(it) }, session::release)
+        assertEquals(1, checks)
+        assertEquals(1, pending.size)
+        assertEquals(0, tunnel.closes)
+        pending.single().invoke()
+        assertEquals(1, tunnel.closes)
+        assertFalse(guards.confirm("swap"))
+    }
+
+    @Test
+    fun aQueuedTerminalGuardCannotCloseAReplacementInterface() {
+        val guards = SessionGuards()
+        val generations = SessionGeneration()
+        val session = ServiceSession<Interface>()
+        session.hold(SessionKind.Tunnel, Interface())
+        assertTrue(guards.arm("swap", generations.current) { true })
+        val pending = mutableListOf<() -> Unit>()
+        guards.finish("swap", generations, { pending.add(it) }, session::release)
+        generations.end()
+        generations.begin()
+        val next = Interface()
+        session.hold(SessionKind.Tunnel, next)
+        pending.single().invoke()
+        assertEquals(0, next.closes)
+        assertTrue(session.hasInterface)
     }
 
     @Test
