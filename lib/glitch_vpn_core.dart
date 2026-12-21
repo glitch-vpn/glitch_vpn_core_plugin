@@ -7,6 +7,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core_ffi.dart';
+import 'package:glitch_vpn_core/src/session_change_protocol.dart';
+import 'package:glitch_vpn_core/src/vpn_engine.dart';
 import 'package:glitch_vpn_core/vpn_hotspot_channel.dart';
 import 'package:glitch_vpn_core/vpn_traffic_block_channel.dart';
 import 'package:glitch_vpn_core/vpn_status_channel.dart';
@@ -16,6 +18,8 @@ import 'package:glitch_vpn_core/vpn_conn_channel.dart';
 import 'package:glitch_vpn_core/vpn_server_channel.dart';
 import 'package:glitch_vpn_core/vpn_ip_channel.dart';
 import 'package:glitch_vpn_core/vpn_session_change_channel.dart';
+
+export 'package:glitch_vpn_core/src/vpn_engine.dart' show VpnEngine;
 
 /// The licence of every Go module the pinned core links, as the core's release
 /// generates it (`THIRD_PARTY_GO_MODULES.txt` at the core's tag); read it with
@@ -130,8 +134,6 @@ class VpnByteUnits {
     required this.terabytes,
   });
 }
-
-enum VpnEngine { xray, mihomo }
 
 /// The kind of session held by the Android foreground service.
 enum VpnSessionKind { tunnel, proxy }
@@ -1899,6 +1901,7 @@ class GlitchVpnCore {
   static Timer? _inheritedDeadline;
   static final _swapRandom = Random.secure();
 
+  /// Null means the caller must replace the session with a stop and start.
   static Future<_SessionChange?> _trySessionChange({
     required String engine,
     required bool proxy,
@@ -4678,7 +4681,7 @@ class _SessionSnapshot {
     this.last,
   );
 
-  const _SessionSnapshot.withoutReplay() : this('', 0, '', null, null);
+  const _SessionSnapshot.legacy() : this('', 0, '', null, null);
 
   bool get isLegacy => instance.isEmpty;
 
@@ -4686,14 +4689,14 @@ class _SessionSnapshot {
     try {
       final data = jsonDecode(raw) as Map;
       if (data.length == 1 && data['legacy'] == true) {
-        return const _SessionSnapshot.withoutReplay();
+        return const _SessionSnapshot.legacy();
       }
       final instance = data['instance'] as String;
       final revision = data['revision'] as int;
       final engine = data['engine'] as String;
-      if (!RegExp(r'^[A-Za-z0-9_-]{1,64}$').hasMatch(instance) ||
+      if (!sessionChangeIdentifier.hasMatch(instance) ||
           revision < 0 ||
-          !const {'', 'xray', 'mihomo'}.contains(engine)) {
+          (engine.isNotEmpty && !sessionEngineNames.contains(engine))) {
         return null;
       }
       VpnSessionChange? step(String key) {

@@ -44,6 +44,7 @@ internal fun appRouting(
     if (mode == "blacklist") return AppRouting(onlyListed = false, ownExclusion + installed)
 
     val allowed = installed.filterValues { it != ownUid }
+    // An empty allowlist would also route our own app into the tunnel.
     return if (allowed.isNotEmpty()) AppRouting(onlyListed = true, allowed)
     else AppRouting(onlyListed = false, ownExclusion)
 }
