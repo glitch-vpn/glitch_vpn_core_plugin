@@ -1,34 +1,51 @@
 package com.glitch_vpn.core
 
-/**
- * The apps a tunnel is for: the listed ones only when [onlyListed], otherwise
- * every app but the listed ones. A builder takes either kind, never both.
- *
- * Android turns packages into uids once, when the interface is established. The
- * uid beside each package, null for one this app does not see, makes an app
- * installed since then a different value.
- */
-internal data class AppRouting(val onlyListed: Boolean, val uids: Map<String, Int?>)
+import java.io.Closeable
 
-/**
- * The split-tunnel choice, made so that this process never enters its own tun, where the
- * engine's connection to its server would loop. Android accepts a package that is not
- * installed without adding any rule for it, and a whitelist that adds no app leaves the tun
- * with no app rule, so such a whitelist falls back to excluding this package.
- */
+/** The package rules applied to the builder and the UIDs Android resolves them to. */
+internal data class AppRouting(val onlyListed: Boolean, val uids: Map<String, Int>) {
+    fun <Descriptor : Closeable> establish(
+        currentRouting: () -> AppRouting,
+        addRule: (String, Boolean) -> Unit,
+        open: () -> Descriptor?,
+    ): Descriptor? {
+        for (app in uids.keys) addRule(app, onlyListed)
+        check(currentRouting() == this) { "App routing changed before TUN establishment" }
+        val descriptor = open() ?: return null
+        try {
+            check(currentRouting() == this) { "App routing changed during TUN establishment" }
+        } catch (failure: Throwable) {
+            try { descriptor.close() } catch (closing: Exception) { failure.addSuppressed(closing) }
+            throw failure
+        }
+        return descriptor
+    }
+}
+
+/** Keep the VPN process out of its own tunnel, including packages that share its UID. */
 internal fun appRouting(
     splitType: String?,
     apps: List<String>,
     ownPackage: String,
     uidOf: (packageName: String) -> Int?,
 ): AppRouting {
-    val others = apps.filter { it != ownPackage }
-    if (splitType.isWhitelist()) {
-        val installed = others.associateWith(uidOf).filterValues { it != null }
-        if (installed.isNotEmpty()) return AppRouting(onlyListed = true, installed)
+    val ownUid = checkNotNull(uidOf(ownPackage)) { "The VPN application's UID is unavailable" }
+    val ownExclusion = mapOf(ownPackage to ownUid)
+    val mode = splitType?.lowercase()
+    if (mode != "whitelist" && mode != "blacklist") {
+        return AppRouting(onlyListed = false, ownExclusion)
     }
-    val excluded = if (splitType?.lowercase() == "blacklist") others else emptyList()
-    return AppRouting(onlyListed = false, (listOf(ownPackage) + excluded).associateWith(uidOf))
+
+    val installed = buildMap {
+        for (app in apps) {
+            if (app != ownPackage) uidOf(app)?.let { put(app, it) }
+        }
+    }
+    if (mode == "blacklist") return AppRouting(onlyListed = false, ownExclusion + installed)
+
+    val allowed = installed.filterValues { it != ownUid }
+    return if (allowed.isNotEmpty()) AppRouting(onlyListed = true, allowed)
+    else AppRouting(onlyListed = false, ownExclusion)
 }
 
 internal fun String?.isWhitelist() = this?.lowercase() == "whitelist"

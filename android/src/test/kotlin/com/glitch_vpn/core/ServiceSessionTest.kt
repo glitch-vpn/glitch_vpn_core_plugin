@@ -100,6 +100,19 @@ internal class ServiceSessionTest {
     }
 
     @Test
+    fun changedUidsForTheSamePackagesNeedTheOldInterfaceGone() {
+        val session = ServiceSession<Interface>()
+        val withRule = built.copy(apps = built.apps.copy(uids = built.apps.uids + ("a" to 10_002)))
+        val reassigned = withRule.copy(apps = withRule.apps.copy(uids = withRule.apps.uids + ("a" to 10_099)))
+        session.hold(SessionKind.Tunnel, Interface(), withRule)
+        assertTrue(session.hasReassignedAppUids(reassigned))
+        assertFalse(session.hasReassignedAppUids(withRule))
+        assertFalse(session.hasReassignedAppUids(built))
+        session.release()
+        assertFalse(session.hasReassignedAppUids(reassigned))
+    }
+
+    @Test
     fun anyDifferenceInWhatItIsBuiltFromNeedsAnotherInterface() {
         val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface(), built)

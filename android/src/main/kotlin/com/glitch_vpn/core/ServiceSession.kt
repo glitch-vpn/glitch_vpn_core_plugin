@@ -54,6 +54,14 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
     fun standsFor(wanted: TunnelInterface): Boolean =
         descriptor != null && builtFrom == wanted
 
+    // Android can keep the old UID ranges when the package list in its handover is unchanged.
+    fun hasReassignedAppUids(wanted: TunnelInterface): Boolean {
+        val previous = builtFrom?.apps ?: return false
+        val next = wanted.apps
+        return previous.onlyListed == next.onlyListed &&
+            previous.uids.keys == next.uids.keys && previous.uids != next.uids
+    }
+
     /** Android has taken the VPN from this app: the held interface carries nothing more. */
     fun interfaceRevoked() {
         builtFrom = null
