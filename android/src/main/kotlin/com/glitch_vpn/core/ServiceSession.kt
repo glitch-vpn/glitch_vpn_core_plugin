@@ -2,6 +2,7 @@ package com.glitch_vpn.core
 
 import java.io.Closeable
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.concurrent.thread
 
 internal enum class SessionKind {
     Tunnel, Proxy;
@@ -122,25 +123,52 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
 }
 
 // More than one request may be armed while the core is choosing its latest request.
-internal class SessionGuards {
+internal class SessionGuards(
+    // Reading the apps takes seconds while the package manager is busy.
+    private val read: (() -> Unit) -> Unit = { thread(name = "GlitchVpnSessionGuard", block = it) },
+) {
     private class Guard(val generation: Long, val matches: () -> Boolean)
     private val guards = ConcurrentHashMap<String, Guard>()
 
-    fun arm(swapId: String, generation: Long, matches: () -> Boolean): Boolean {
-        if (!matches()) return false
-        return guards.putIfAbsent(swapId, Guard(generation, matches)) == null
+    /**
+     * Runs [matches] once, off the calling thread, and gives [answer] where
+     * [post] runs it: true when it held and the guard still stands. The guard is
+     * in place before the read, so a [clear] at any time until then refuses it.
+     * One that is refused, or whose asker is no longer [awaited], is not kept.
+     */
+    fun arm(
+        swapId: String,
+        generation: Long,
+        post: (() -> Unit) -> Unit,
+        awaited: () -> Boolean,
+        answer: (Boolean) -> Unit,
+        matches: () -> Boolean,
+    ) {
+        val guard = Guard(generation, matches)
+        if (guards.putIfAbsent(swapId, guard) != null) return answer(false)
+        read {
+            val held = holds(swapId, guard)
+            post {
+                val armed = held && awaited() && guards[swapId] === guard
+                if (!armed) guards.remove(swapId, guard)
+                answer(armed)
+            }
+        }
     }
 
     fun confirm(swapId: String): Boolean {
         val guard = guards[swapId] ?: return false
-        return try {
+        return holds(swapId, guard)
+    }
+
+    private fun holds(swapId: String, guard: Guard): Boolean =
+        try {
             guard.matches() && guards[swapId] === guard
         } catch (_: RuntimeException) {
             false
         } catch (_: LinkageError) {
             false
         }
-    }
 
     fun drop(swapId: String) {
         guards.remove(swapId)

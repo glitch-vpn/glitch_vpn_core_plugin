@@ -2,10 +2,13 @@ package com.glitch_vpn.core
 
 import java.io.Closeable
 import java.io.IOException
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotSame
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -120,16 +123,100 @@ internal class ServiceSessionTest {
         assertEquals(0, tunnel.closes)
     }
 
+    private fun SessionGuards.armNow(swapId: String, generation: Long, matches: () -> Boolean): Boolean {
+        var armed: Boolean? = null
+        arm(swapId, generation, post = { it() }, awaited = { true }, answer = { armed = it }, matches = matches)
+        return checkNotNull(armed)
+    }
+
+    @Test
+    fun armingAGuardReadsTheAppsOnceOffTheCallersThreadAndAnswersWhereItIsPosted() {
+        val guards = SessionGuards()
+        val readers = mutableListOf<Thread>()
+        val posted = LinkedBlockingQueue<() -> Unit>()
+        val answers = mutableListOf<Boolean>()
+        guards.arm("swap", 1, post = { posted += it }, awaited = { true }, answer = { answers += it }) {
+            readers += Thread.currentThread()
+            true
+        }
+        val answer = checkNotNull(posted.poll(10, TimeUnit.SECONDS))
+        assertNotSame(Thread.currentThread(), readers.single())
+        assertEquals(emptyList(), answers)
+
+        answer()
+        assertEquals(listOf(true), answers)
+        assertTrue(guards.confirm("swap"))
+        assertEquals(2, readers.size)
+    }
+
+    @Test
+    fun aGuardClearedBeforeItsAnswerIsNotArmed() {
+        val reads = mutableListOf<() -> Unit>()
+        val posted = mutableListOf<() -> Unit>()
+        val answers = mutableListOf<Boolean>()
+        val guards = SessionGuards(read = { reads += it })
+        fun arm(swapId: String, matches: () -> Boolean = { true }) =
+            guards.arm(swapId, 1, { posted += it }, { true }, { answers += it }, matches)
+
+        arm("before the read")
+        guards.clear()
+        arm("during the read") { guards.clear(); true }
+        reads.forEach { it() }
+        arm("after the read")
+        reads.last()()
+        guards.clear()
+        posted.forEach { it() }
+        assertEquals(listOf(false, false, false), answers)
+        for (swapId in listOf("before the read", "during the read", "after the read")) {
+            assertFalse(guards.confirm(swapId))
+        }
+    }
+
+    @Test
+    fun anAnswerThatComesLateLeavesALaterGuardOfTheSameNameAlone() {
+        val reads = mutableListOf<() -> Unit>()
+        val answers = mutableListOf<Boolean>()
+        val guards = SessionGuards(read = { reads += it })
+        repeat(2) {
+            guards.clear()
+            guards.arm("swap", 1, { it() }, { true }, { answers += it }) { true }
+        }
+        reads.first()()
+        assertEquals(listOf(false), answers)
+        reads.last()()
+        assertEquals(listOf(false, true), answers)
+        assertTrue(guards.confirm("swap"))
+    }
+
+    @Test
+    fun aGuardNobodyWaitsForIsNotKept() {
+        val guards = SessionGuards(read = { it() })
+        guards.arm("swap", 1, { it() }, awaited = { false }, answer = { assertFalse(it) }) { true }
+        assertFalse(guards.confirm("swap"))
+        assertTrue(guards.armNow("swap", 1) { true })
+    }
+
+    @Test
+    fun aGuardWhoseInterfaceNoLongerStandsIsForgotten() {
+        val guards = SessionGuards(read = { it() })
+        var stands = false
+        assertFalse(guards.armNow("changed", 1) { stands })
+        stands = true
+        assertFalse(guards.confirm("changed"))
+        assertFalse(guards.armNow("unreadable", 1) { error("no package manager") })
+        assertTrue(guards.armNow("changed", 1) { stands })
+    }
+
     @Test
     fun aFullReplaceCannotArmOrConfirmAStandingTunnelGuard() {
         val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface(), built)
-        val guards = SessionGuards()
-        assertTrue(guards.arm("before-replace", 1) { session.standsFor(built) })
+        val guards = SessionGuards(read = { it() })
+        assertTrue(guards.armNow("before-replace", 1) { session.standsFor(built) })
 
         session.beginReplace()
 
-        assertFalse(guards.arm("during-replace", 1) { session.standsFor(built) })
+        assertFalse(guards.armNow("during-replace", 1) { session.standsFor(built) })
         assertFalse(guards.confirm("before-replace"))
     }
 
@@ -194,13 +281,13 @@ internal class ServiceSessionTest {
     fun aGuardChecksTheOriginalSessionAndAppUidAgainWhenTheCoreNeedsIt() {
         val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface(), built)
-        val guards = SessionGuards()
+        val guards = SessionGuards(read = { it() })
         val generation = SessionGeneration()
         val original = generation.current
         var effective = built
         val matches = { session.standsFor(effective) && generation.isCurrent(original) }
-        assertTrue(guards.arm("before-uid-change", original, matches))
-        assertTrue(guards.arm("before-session-change", original, matches))
+        assertTrue(guards.armNow("before-uid-change", original, matches))
+        assertTrue(guards.armNow("before-session-change", original, matches))
         assertTrue(guards.confirm("before-uid-change"))
         effective = built.copy(apps = built.apps.copy(uids = mapOf("app.example.own" to 10_099)))
         assertFalse(guards.confirm("before-uid-change"))
@@ -211,25 +298,25 @@ internal class ServiceSessionTest {
 
     @Test
     fun aGuardFailsClosedWhenMissingStoppedRetiredOrUnavailable() {
-        val guards = SessionGuards()
+        val guards = SessionGuards(read = { it() })
         assertFalse(guards.confirm("absent"))
         var stopped = false
-        assertTrue(guards.arm("stopped", 1) {
+        assertTrue(guards.armNow("stopped", 1) {
             if (stopped) guards.clear()
             true
         })
         stopped = true
         assertFalse(guards.confirm("stopped"))
 
-        assertTrue(guards.arm("older", 1) { true })
-        assertTrue(guards.arm("newer", 1) { true })
+        assertTrue(guards.armNow("older", 1) { true })
+        assertTrue(guards.armNow("newer", 1) { true })
         assertTrue(guards.confirm("older"))
         guards.drop("older")
         assertFalse(guards.confirm("older"))
         assertTrue(guards.confirm("newer"))
 
         var unavailable = false
-        assertTrue(guards.arm("unavailable", 1) {
+        assertTrue(guards.armNow("unavailable", 1) {
             check(!unavailable)
             true
         })
@@ -239,13 +326,13 @@ internal class ServiceSessionTest {
 
     @Test
     fun aTerminalGuardClosesItsInterfaceWithoutCheckingAppsAgain() {
-        val guards = SessionGuards()
+        val guards = SessionGuards(read = { it() })
         val generations = SessionGeneration()
         val session = ServiceSession<Interface>()
         val tunnel = Interface()
         session.hold(SessionKind.Tunnel, tunnel)
         var checks = 0
-        assertTrue(guards.arm("swap", generations.current) { ++checks == 1 })
+        assertTrue(guards.armNow("swap", generations.current) { ++checks == 1 })
         val pending = mutableListOf<() -> Unit>()
         guards.finish("swap", generations, { pending.add(it) }, session::release)
         guards.finish("swap", generations, { pending.add(it) }, session::release)
@@ -259,11 +346,11 @@ internal class ServiceSessionTest {
 
     @Test
     fun aQueuedTerminalGuardCannotCloseAReplacementInterface() {
-        val guards = SessionGuards()
+        val guards = SessionGuards(read = { it() })
         val generations = SessionGeneration()
         val session = ServiceSession<Interface>()
         session.hold(SessionKind.Tunnel, Interface())
-        assertTrue(guards.arm("swap", generations.current) { true })
+        assertTrue(guards.armNow("swap", generations.current) { true })
         val pending = mutableListOf<() -> Unit>()
         guards.finish("swap", generations, { pending.add(it) }, session::release)
         generations.end()
