@@ -27,6 +27,7 @@ import android.os.SystemClock
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.NotificationCompat
 import java.util.Locale
 import io.flutter.FlutterInjector
@@ -129,6 +130,9 @@ class GlitchVpnService : VpnService() {
         @Volatile private var wakeLock: android.os.PowerManager.WakeLock? = null
         @Volatile private var instance: GlitchVpnService? = null
 
+        @VisibleForTesting
+        internal var bindToCore: (GlitchVpnService) -> Boolean = { it.nativeBindSessionGuard() }
+
         // The core is one per process, and so is the thread the service calls
         // it on: a call still blocked when a service is re-created holds back
         // the next instance's calls too, rather than parking a thread each.
@@ -192,6 +196,21 @@ class GlitchVpnService : VpnService() {
             service.sessionGuards.finish(swapId, service.sessions, { service.mainHandler.post(it) }) {
                 if (instance === service && service.heldSession.kind == SessionKind.Tunnel &&
                     !service.heldSession.replacing) {
+                    service.handleActionFinalize()
+                }
+            }
+        }
+
+        /**
+         * The core runs nothing any more for the start that named [session],
+         * told on a thread of the core that holds its lock. It can name one
+         * that another has replaced, or say so twice.
+         */
+        @JvmStatic
+        fun sessionOver(session: Long) {
+            val service = instance ?: return
+            service.mainHandler.post {
+                if (instance === service && service.sessions.isCurrent(session) && !service.heldSession.replacing) {
                     service.handleActionFinalize()
                 }
             }
@@ -322,7 +341,12 @@ class GlitchVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        bindCoreCalls()
     }
+
+    // What the core calls here: the session guard's two methods and sessionOver.
+    private fun bindCoreCalls(): Boolean =
+        try { bindToCore(this) } catch (_: LinkageError) { false }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
@@ -767,10 +791,10 @@ class GlitchVpnService : VpnService() {
                         // Not the session: keep-alive ends at disconnecting,
                         // before the session does.
                         if (keepAliveRunnable !== tick || swapRevision != heldSession.notificationSwapRevision) return@post
-                        if (heldSession.shouldFinalizeProxy(
+                        if (heldSession.shouldFinalize(
                             traffic = raw,
                             wasConnected = wasConnected,
-                            hasDartOwner = GlitchVpnCorePlugin.isUiAttached() || systemStartEngine != null,
+                            hasDartOwner = GlitchVpnCorePlugin.openerIsUp,
                             startAgeMs = SystemClock.elapsedRealtime() - sessionStartedAtMs,
                         )) {
                             handleActionFinalize()
@@ -881,8 +905,7 @@ class GlitchVpnService : VpnService() {
         awaited: () -> Boolean,
         answer: (Boolean) -> Unit,
     ) {
-        val bound = try { nativeBindSessionGuard() } catch (_: LinkageError) { false }
-        if (!bound) return answer(false)
+        if (!bindCoreCalls()) return answer(false)
         val session = sessions.current
         sessionGuards.arm(swapId, session, { mainHandler.post(it) }, awaited, answer) {
             prepare(this) == null &&
@@ -1474,6 +1497,7 @@ class GlitchVpnService : VpnService() {
 
         leaveForeground()
         destroySystemStartEngine()
+        GlitchVpnCorePlugin.tellSessionEnded()
         markHeadlessDisconnectFinished()
         stopSelf()
         return Service.START_NOT_STICKY

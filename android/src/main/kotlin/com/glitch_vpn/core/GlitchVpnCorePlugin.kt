@@ -64,6 +64,13 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         // Opened the session the service was asked for last.
         private var opener: GlitchVpnCorePlugin? = null
 
+        /** The isolate that opened the session is there to start its engine or let it go. */
+        internal val openerIsUp: Boolean get() = opener != null
+
+        /** Any isolate can hold the session, or wait for its end, that another heard. */
+        internal fun tellSessionEnded() =
+            coreListener.engines.forEach { it.instanceChannel?.invokeMethod("sessionEnded", null) }
+
         /** For a system start's engine that is no longer one. */
         internal fun chooseCoreListener() = coreListener.choose()
 
@@ -758,7 +765,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         } else {
                             null
                         }
-                        opener = this@GlitchVpnCorePlugin
+                        opener = this@GlitchVpnCorePlugin.takeIf { messenger != null }
                         if (!kind.startIsReady(fd)) result?.error("NO_FD", "Service returned invalid FD", null)
                         else result?.success(hashMapOf(
                             "fd" to fd,

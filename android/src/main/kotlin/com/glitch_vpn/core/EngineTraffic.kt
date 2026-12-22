@@ -7,8 +7,8 @@ internal data class EngineTraffic(val rx: Long, val tx: Long, val link: EngineLi
 /**
  * The core's `glitchEngineTraffic` answer: "rx,tx,link" with the byte counts and
  * the engine's link state, `up` or `down`, empty while the core does not know it.
- * An older core answers "rx,tx". The empty answer while no engine runs, and
- * anything malformed, is null.
+ * An older core answers "rx,tx". The empty answer while no engine runs,
+ * `starting` while one starts, and anything malformed, is null.
  */
 internal fun parseEngineTraffic(raw: String): EngineTraffic? {
     val parts = raw.split(",")

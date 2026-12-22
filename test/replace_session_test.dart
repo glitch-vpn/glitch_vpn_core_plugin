@@ -347,7 +347,7 @@ void main() {
         VpnStatus.disconnecting,
         VpnStatus.disconnected,
       ]);
-      expect(device.steps.last, 'finalize 2');
+      expect(device.steps.last, 'stop xray');
     });
   });
 
@@ -467,7 +467,7 @@ void main() {
       await late;
       await own;
 
-      expect(device.steps.last, 'finalize 2');
+      expect(device.steps.last, 'start xray on 102');
       expect(statuses, [VpnStatus.connecting, VpnStatus.error]);
       expect(status.value.reason, '[Xray] Failed to start: no geo file');
     });
@@ -718,7 +718,6 @@ void main() {
       expect(status.value.status, VpnStatus.connected);
 
       await event(504);
-      expect(device.steps, ['finalize 1']);
       expect(statuses, [VpnStatus.disconnected]);
     }
 
@@ -803,7 +802,7 @@ void main() {
     await engineStopped();
     checking.complete('{"engines":["xray","mihomo"]}');
     await replacing;
-    expect(device.steps, ['finalize 1', 'prepareTunnel', 'start xray on 102']);
+    expect(device.steps, ['prepareTunnel', 'start xray on 102']);
   });
 
   group('a replace that fails lets the interface go and says so once:', () {
@@ -846,7 +845,7 @@ void main() {
       await replacing;
       await event(500);
       await event(502, '[mihomo] Failed to start: no geo file');
-      expect(device.steps.last, 'finalize 2');
+      expect(device.steps.last, 'start mihomo on 102');
       expect(status.value.reason, '[mihomo] Failed to start: no geo file');
     });
 
@@ -929,7 +928,6 @@ void main() {
         'start mihomo on 102',
         'disconnecting 2',
         'stop mihomo',
-        'finalize 2',
       ]);
       expect(statuses, [
         VpnStatus.connecting,

@@ -109,9 +109,6 @@ void main() {
       await connect(engine);
       expect(calls, ['startProxySession', engine.name]);
       expect(await GlitchVpnCore.sessionKind(), VpnSessionKind.proxy);
-      await GlitchVpnCore.debugOnCoreEvent(504, null);
-      expect(calls.last, 'stopTunnel');
-      expect(await GlitchVpnCore.sessionKind(), isNull);
     });
   }
 
@@ -149,12 +146,59 @@ void main() {
     expect(await GlitchVpnCore.sessionKind(), isNull);
   });
 
-  test('an asynchronous engine failure stops the service', () async {
-    await connect(VpnEngine.xray);
-    await GlitchVpnCore.debugOnCoreEvent(502, 'test error');
-    expect(calls.last, 'stopTunnel');
-    expect(await GlitchVpnCore.sessionKind(), isNull);
-  });
+  for (final end in [502, 504]) {
+    test('an end the core reports, $end, is left to the service', () async {
+      await connect(VpnEngine.xray);
+      expect(core.proxyCredentials, isNotNull);
+      await GlitchVpnCore.debugOnCoreEvent(end, 'test error');
+      expect(calls, isNot(contains('stopTunnel')));
+      expect(core.proxyCredentials, isNull);
+    });
+  }
+
+  for (final reported in [false, true]) {
+    test('the login goes with the session whoever heard it fail, '
+        'a refusal shown: $reported', () async {
+      await connect(VpnEngine.xray);
+      expect(core.proxyCredentials, isNotNull);
+      if (reported) {
+        VpnStatusChannel.instance.emit(VpnStatus.error, reason: 'test error');
+      }
+      await GlitchVpnCore.debugOnNativeCall(const MethodCall('sessionEnded'));
+      expect(core.proxyCredentials, isNull);
+    });
+  }
+
+  test(
+    'the end of an earlier session keeps the login of a start under way',
+    () async {
+      final accepting = GlitchVpnCore.debugEngineStart!;
+      GlitchVpnCore.debugEngineStart =
+          (
+            engine, {
+            required config,
+            required tunFd,
+            required dns,
+            required logLevel,
+            opts = const {},
+            dnsConfig,
+          }) async {
+            await GlitchVpnCore.debugOnNativeCall(
+              const MethodCall('sessionEnded'),
+            );
+            return accepting(
+              engine,
+              config: config,
+              tunFd: tunFd,
+              dns: dns,
+              logLevel: logLevel,
+              opts: opts,
+            );
+          };
+      await connect(VpnEngine.xray);
+      expect(core.proxyCredentials, isNotNull);
+    },
+  );
 
   test('the session kind is read from the service on reattach', () async {
     kind = 'tunnel';

@@ -6,4 +6,5 @@
     public static native void nativeSendEventsTo(long);
     public static boolean confirmSessionGuard(java.lang.String);
     public static void finishSessionGuard(java.lang.String);
+    public static void sessionOver(long);
 }

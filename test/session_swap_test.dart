@@ -1192,7 +1192,7 @@ void main() {
   );
 
   test(
-    'a terminal 502 on its own cannot finalize a fresh Android session',
+    'a terminal 502 on its own cannot end a fresh Android session',
     () async {
       await sessionUp();
       GlitchVpnCore.debugResetInitialization();
@@ -1208,7 +1208,6 @@ void main() {
       expect(status.value.status, VpnStatus.connected);
 
       await event(502, 'restore failed');
-      expect(device.steps.skip(stepCount), contains('finalize'));
       expect(status.value.status, VpnStatus.error);
       expect(status.value.reason, 'restore failed');
     },
