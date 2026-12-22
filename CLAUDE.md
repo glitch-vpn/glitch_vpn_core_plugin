@@ -177,10 +177,11 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 1. `flutter analyze` — clean.
 2. `flutter test` — green (new models/parsers ship with tests, including a
    garbage-input case).
-3. Example app exercises the new surface.
-4. If the core changed: the core repo's own gate passed there (tag-matrix
+3. A Kotlin change: its tests are green (§7).
+4. Example app exercises the new surface.
+5. If the core changed: the core repo's own gate passed there (tag-matrix
    tests + smoke), and the contract mirror (§2.2) is intact.
-5. Preparing a commit includes running the `style-reviewer` and
+6. Preparing a commit includes running the `style-reviewer` and
    `contract-reviewer` agents over the diff.
 
 ## 6. Commits and releases
@@ -188,7 +189,7 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 - Conventional commits, English, imperative. Never commit or push unless
   asked.
 - A change, a release commit included, reaches `main` through a pull request
-  and the merge queue (`gh pr merge --rebase`), which runs both CI jobs on the
+  and the merge queue (`gh pr merge --rebase`), which runs every CI job on the
   commit it puts on `main`. A tag goes on that commit.
 - Consuming a new core: tag `v*` in libglitchcore → CI release → bump
   `libglitchcore_version` + `libglitchcore_sha256` **together** in
@@ -202,6 +203,8 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 flutter pub get
 flutter analyze
 flutter test
+(cd example && flutter build apk --config-only && cd android &&
+  ./gradlew :glitch_vpn_core:testDebugUnitTest)   # the Kotlin tests
 cd example && flutter run -d windows        # live client against a real core
 
 dart run ffigen --config ffigen.yaml        # only after a header change;
