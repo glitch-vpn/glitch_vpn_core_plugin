@@ -43,6 +43,12 @@ jobs:
           channel: stable
           flutter-version: 3.44.6
 
+      # Gradle 8.12, the example's, does not run on the runner's newer default.
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
       # The plugin compiles against Flutter's embedding, which only an app's
       # build brings; --config-only writes that app's Gradle wrapper.
       - name: Test through the example app
