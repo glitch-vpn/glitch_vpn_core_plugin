@@ -175,9 +175,12 @@ class GlitchVpnService : VpnService() {
             mtu: Int,
             splitType: String?,
             splitApps: List<String>,
-        ): Boolean = instance?.armSessionGuard(
-            swapId, addresses, routes, dns, mtu, splitType, splitApps,
-        ) == true
+            awaited: () -> Boolean,
+            answer: (Boolean) -> Unit,
+        ) {
+            val service = instance ?: return answer(false)
+            service.armSessionGuard(swapId, addresses, routes, dns, mtu, splitType, splitApps, awaited, answer)
+        }
 
         @JvmStatic
         fun confirmSessionGuard(swapId: String): Boolean =
@@ -872,22 +875,17 @@ class GlitchVpnService : VpnService() {
         mtu: Int,
         splitType: String?,
         splitApps: List<String>,
-    ): Boolean = try {
+        awaited: () -> Boolean,
+        answer: (Boolean) -> Unit,
+    ) {
+        val bound = try { nativeBindSessionGuard() } catch (_: LinkageError) { false }
+        if (!bound) return answer(false)
         val session = sessions.current
-        val wanted = interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)
-        if (!heldSession.standsFor(wanted) || !nativeBindSessionGuard()) {
-            false
-        } else {
-            sessionGuards.arm(swapId, session) {
-                prepare(this) == null &&
-                    heldSession.standsFor(interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)) &&
-                    sessions.isCurrent(session) && !disconnecting && instance === this
-            }
+        sessionGuards.arm(swapId, session, { mainHandler.post(it) }, awaited, answer) {
+            prepare(this) == null &&
+                heldSession.standsFor(interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)) &&
+                sessions.isCurrent(session) && !disconnecting && instance === this
         }
-    } catch (_: RuntimeException) {
-        false
-    } catch (_: LinkageError) {
-        false
     }
 
     private fun interfaceFrom(

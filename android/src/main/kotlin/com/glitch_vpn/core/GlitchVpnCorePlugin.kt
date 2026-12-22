@@ -409,16 +409,16 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 result.success(state?.let { hashMapOf("alwaysOn" to it.first, "lockdown" to it.second) })
             }
 
-            "armSessionGuard" -> result.success(
-                GlitchVpnService.armSessionGuard(
-                    swapId = call.argument<String>("swapId") ?: "",
-                    addresses = call.argument<List<String>>("addresses"),
-                    routes = call.argument<List<String>>("routes"),
-                    dns = call.argument<List<String>>("dns")?.toTypedArray(),
-                    mtu = call.argument<Int>("mtu") ?: GlitchVpnService.DEFAULT_TUN_MTU,
-                    splitType = call.argument<String>("splitType"),
-                    splitApps = call.argument<List<String>>("splitApps").orEmpty(),
-                ),
+            "armSessionGuard" -> GlitchVpnService.armSessionGuard(
+                swapId = call.argument<String>("swapId") ?: "",
+                addresses = call.argument<List<String>>("addresses"),
+                routes = call.argument<List<String>>("routes"),
+                dns = call.argument<List<String>>("dns")?.toTypedArray(),
+                mtu = call.argument<Int>("mtu") ?: GlitchVpnService.DEFAULT_TUN_MTU,
+                splitType = call.argument<String>("splitType"),
+                splitApps = call.argument<List<String>>("splitApps").orEmpty(),
+                awaited = { messenger != null },
+                answer = { result.success(it) },
             )
 
             "dropSessionGuard" -> {
