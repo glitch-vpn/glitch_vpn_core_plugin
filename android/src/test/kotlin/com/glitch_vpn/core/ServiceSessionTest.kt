@@ -438,18 +438,27 @@ internal class ServiceSessionTest {
     }
 
     @Test
-    fun anEmptyTrafficReadCanReleaseAnEndedOrAbandonedProxy() {
+    fun anEmptyTrafficReadCanReleaseAnAbandonedSession() {
         val session = ServiceSession<Interface>()
-        session.hold(SessionKind.Tunnel)
-        assertFalse(session.shouldFinalizeProxy("", true, false, 61_000))
-        assertFalse(session.shouldFinalizeProxy("", false, false, 61_000))
+        assertFalse(session.shouldFinalize("", false, false, 60_000))
+        for (kind in SessionKind.entries) {
+            session.hold(kind)
+            assertFalse(session.shouldFinalize("", false, true, 61_000))
+            assertFalse(session.shouldFinalize("", false, false, 59_999))
+            assertFalse(session.shouldFinalize(null, true, false, 61_000))
+            assertFalse(session.shouldFinalize("starting", false, false, 61_000))
+            assertFalse(session.shouldFinalize("0,0", true, false, 61_000))
+            assertTrue(session.shouldFinalize("", false, false, 60_000))
+        }
+    }
+
+    @Test
+    fun anEmptyTrafficReadReleasesAProxyThatWasConnectedAtOnce() {
+        val session = ServiceSession<Interface>()
         session.hold(SessionKind.Proxy)
-        assertFalse(session.shouldFinalizeProxy("", false, true, 61_000))
-        assertFalse(session.shouldFinalizeProxy("", false, false, 59_999))
-        assertFalse(session.shouldFinalizeProxy(null, true, false, 61_000))
-        assertFalse(session.shouldFinalizeProxy("0,0", true, false, 61_000))
-        assertTrue(session.shouldFinalizeProxy("", true, false, 0))
-        assertTrue(session.shouldFinalizeProxy("", false, false, 60_000))
+        assertTrue(session.shouldFinalize("", true, true, 0))
+        session.hold(SessionKind.Tunnel)
+        assertFalse(session.shouldFinalize("", true, true, 0))
     }
 
     @Test

@@ -32,6 +32,7 @@ void main() {
   final status = VpnStatusChannel.instance;
   late List<String> steps;
   late String engine;
+  late List<Map<String, String>> starts;
   late CoreStatusPort port;
   // What the core sends once the native side has pointed it at this isolate.
   late void Function(SendPort port) onOffer;
@@ -42,6 +43,7 @@ void main() {
   setUp(() {
     steps = [];
     engine = '';
+    starts = [];
     onOffer = (_) {};
     port = CoreStatusPort((offered) async {
       steps.add('offer');
@@ -75,6 +77,7 @@ void main() {
           dnsConfig,
         }) async {
           engine = id;
+          starts.add(opts);
           return 0;
         };
     messenger.setMockMethodCallHandler(_channel, (call) async {
@@ -83,6 +86,8 @@ void main() {
           return true;
         case 'prepareTunnel':
           return {'fd': 7, 'session': 3};
+        case 'stopTunnel':
+          steps.add('finalize');
       }
       return null;
     });
@@ -148,5 +153,100 @@ void main() {
       }),
     );
     expect(steps, ['offer']);
+  });
+
+  group('the end of a session', () {
+    Future<void> sessionEnded() =>
+        GlitchVpnCore.debugOnNativeCall(const MethodCall('sessionEnded'));
+
+    test('is told to the service by the name a start gave', () async {
+      await connect();
+      expect(starts.single['platformSession'], '3');
+      await event(501);
+      await event(504);
+      expect(steps, isNot(contains('finalize')));
+      expect(status.value.status, VpnStatus.disconnected);
+    });
+
+    test('ends a failing start that was read as running', () async {
+      engine = 'xray';
+      await GlitchVpnCore.initialize();
+      expect(status.value.status, VpnStatus.connected);
+      await sessionEnded();
+      expect(status.value.status, VpnStatus.disconnected);
+    });
+
+    for (final last in [500, 501, 503]) {
+      test('ends a session known from its events alone, after $last', () async {
+        await GlitchVpnCore.initialize();
+        await event(500);
+        if (last != 500) await event(last);
+        await sessionEnded();
+        expect(status.value.status, VpnStatus.disconnected);
+      });
+    }
+
+    test('ends a disconnect that another isolate heard out, which then asks '
+        'for no second stop', () async {
+      engine = 'xray';
+      await GlitchVpnCore.initialize();
+      await GlitchVpnCore.instance.disconnect();
+      expect(status.value.status, VpnStatus.disconnecting);
+
+      await sessionEnded();
+      expect(status.value.status, VpnStatus.disconnected);
+      GlitchVpnCore.debugNow = () =>
+          DateTime.now().add(GlitchVpnCore.stopReportLimit * 2);
+      await GlitchVpnCore.instance.disconnect();
+      expect(steps, isNot(contains('finalize')));
+    });
+
+    test('leaves the start this isolate is making alone', () async {
+      final accepting = GlitchVpnCore.debugEngineStart!;
+      GlitchVpnCore.debugEngineStart =
+          (
+            id, {
+            required config,
+            required tunFd,
+            required dns,
+            required logLevel,
+            opts = const {},
+            dnsConfig,
+          }) async {
+            await sessionEnded();
+            return accepting(
+              id,
+              config: config,
+              tunFd: tunFd,
+              dns: dns,
+              logLevel: logLevel,
+              opts: opts,
+            );
+          };
+      await connect();
+      expect(status.value.status, VpnStatus.connecting);
+    });
+
+    test('takes the reason that comes after it', () async {
+      await connect();
+      await sessionEnded();
+      expect(status.value.status, VpnStatus.disconnected);
+      await event(502, '[Xray] Failed to start: no geo file');
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, '[Xray] Failed to start: no geo file');
+      expect(steps, isNot(contains('finalize')));
+    });
+
+    test('lets the core say first why it ended', () async {
+      await connect();
+      port.close();
+      port = CoreStatusPort(
+        (offered) => offered.send([502, '[Xray] Failed to start: no geo file']),
+      );
+      port.open(GlitchVpnCore.debugOnCoreEvent);
+      await sessionEnded();
+      expect(status.value.status, VpnStatus.error);
+      expect(status.value.reason, '[Xray] Failed to start: no geo file');
+    });
   });
 }

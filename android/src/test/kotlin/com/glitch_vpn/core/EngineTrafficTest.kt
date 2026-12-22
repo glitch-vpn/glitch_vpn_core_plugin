@@ -20,6 +20,7 @@ internal class EngineTrafficTest {
     @Test
     fun noEngineRunningIsNull() {
         assertNull(parseEngineTraffic(""))
+        assertNull(parseEngineTraffic("starting"))
     }
 
     @Test

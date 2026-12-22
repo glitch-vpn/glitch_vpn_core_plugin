@@ -44,11 +44,14 @@ internal class ServiceRig : AutoCloseable {
     private val constructions = mutableListOf<MockedConstruction<*>>()
     private val engines = mutableListOf<Engine>()
     private val sendToCore = GlitchVpnCorePlugin.sendCoreEventsTo
+    private val bindToCore = GlitchVpnService.bindToCore
     private var tornDown = false
 
     /** What Android's consent answers; a dialog's intent when it is missing. */
     var consent: Intent? = null
     var consentsRead = 0
+    var timesBound = 0
+    val sentToCore = mutableListOf<Long>()
     val established = mutableListOf<ParcelFileDescriptor>()
     private val vpnService = Mockito.mockStatic(VpnService::class.java)
     private val pendingIntents = Mockito.mockStatic(PendingIntent::class.java) { mock(PendingIntent::class.java) }
@@ -75,7 +78,8 @@ internal class ServiceRig : AutoCloseable {
             }
         }
         vpnService.`when`<Intent> { VpnService.prepare(any()) }.thenAnswer { consentsRead++; consent }
-        GlitchVpnCorePlugin.sendCoreEventsTo = {}
+        GlitchVpnCorePlugin.sendCoreEventsTo = { sentToCore += it }
+        GlitchVpnService.bindToCore = { timesBound++; true }
 
         service = Mockito.spy(GlitchVpnService())
         Mockito.doReturn(mock(PowerManager::class.java)).`when`(service).getSystemService(Context.POWER_SERVICE)
@@ -209,6 +213,7 @@ internal class ServiceRig : AutoCloseable {
         service.onDestroy()
         systemStartEngine = null
         GlitchVpnCorePlugin.sendCoreEventsTo = sendToCore
+        GlitchVpnService.bindToCore = bindToCore
         constructions.forEach { it.close() }
         vpnService.close()
         pendingIntents.close()

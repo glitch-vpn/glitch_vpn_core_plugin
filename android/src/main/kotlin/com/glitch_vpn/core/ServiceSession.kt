@@ -111,15 +111,19 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
 
     fun shouldHandleRevoke() = kind != SessionKind.Proxy
 
-    // The traffic read still runs after the Activity's Dart isolate goes away.
-    fun shouldFinalizeProxy(
+    /**
+     * The core runs nothing for the session: [traffic] is empty, which it is
+     * not while a start is in flight. A session whose isolate went between
+     * opening it and starting the engine is one nobody else lets go.
+     */
+    fun shouldFinalize(
         traffic: String?,
         wasConnected: Boolean,
         hasDartOwner: Boolean,
         startAgeMs: Long,
     ): Boolean =
-        kind == SessionKind.Proxy && traffic == "" &&
-            (wasConnected || (!hasDartOwner && startAgeMs >= 60_000))
+        held && traffic == "" &&
+            (kind == SessionKind.Proxy && wasConnected || !hasDartOwner && startAgeMs >= 60_000)
 }
 
 // More than one request may be armed while the core is choosing its latest request.

@@ -113,6 +113,18 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 - An isolate names the session it opened when it reports to the Android
   service. One that hears the core while another opened the session held now
   means that one (`endedSession`), unless it is a disconnect's handler.
+- The Android service learns from the core itself that its session is over. A
+  start names the session in the opt `platformSession`, and once nothing
+  starts, stops or runs the core calls `sessionOver` with that name, on a
+  thread of its own and under its lock. The service lets go if the name is the
+  current one and no replace is under way. So Dart does not finalize on 502 and
+  504 there, and the isolate that takes them may die. It still finalizes, by
+  name, what the core never accepted: a refused start, a 506, a stop past its
+  limit. The service then tells every isolate with a port (`sessionEnded`). One
+  that still holds the session, waits for its end or reads another isolate's
+  start as `connecting` ends it, and forgets the proxy's login. A session opened
+  by an isolate that died before the engine's start is let go after 60 s, also
+  with an interface there that did not open it.
 - 508 and 509 are facts about the Windows service, not about a session.
   With `sessionSwapId`, 508 and an unanswered swap request ask for the
   session owner's 511. It carries the running engine, open change and last
