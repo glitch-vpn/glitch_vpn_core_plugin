@@ -414,10 +414,10 @@ shows the consent dialog and answers `granted`, `refused`, or `closedAtOnce`.
 `closedAtOnce` is the dialog finishing cancelled within 500 ms of opening,
 which Android does when another app is the always-on VPN; a later cancel is
 `refused`. A second call is `refused` only while a dialog this method opened
-is still up, and a call with no activity attached is `refused` too. An answer
-that is not one of the three is `refused`. `batteryState`
-is `unrestricted`, `restricted` or `optimized`, or null when Android does not
-answer. Off Android the permission read is true, the request is `granted`,
+is still up, and a call with no activity attached, or whose activity closes
+before the answer, is `refused` too. An answer that is not one of the three is
+`refused`. `batteryState` is `unrestricted`, `restricted` or `optimized`, or
+null when Android does not answer. Off Android the permission read is true, the request is `granted`,
 and the battery state is unrestricted.
 
 **Windows.** TUN mode needs elevation. By default, `initialize()` allows a

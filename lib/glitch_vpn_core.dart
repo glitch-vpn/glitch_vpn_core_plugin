@@ -1553,10 +1553,10 @@ class GlitchVpnCore {
   ///
   /// [VpnConsentAnswer.granted] when it is accepted or already held.
   /// [VpnConsentAnswer.refused] when the user cancels, when no activity is
-  /// attached, when the answer is not one of the three, or when the call
-  /// fails. A second call is [VpnConsentAnswer.refused] only while a dialog
-  /// this method opened is still up; the first call still receives that
-  /// dialog's result. A consent dialog [connect] opened does not refuse this
+  /// attached or it closes before the answer, when the answer is not one of
+  /// the three, or when the call fails. A second call is
+  /// [VpnConsentAnswer.refused] only while a dialog this method opened is
+  /// still up; the first call still receives that dialog's result. A consent dialog [connect] opened does not refuse this
   /// call.
   /// [VpnConsentAnswer.closedAtOnce] when Android closes the dialog at once.
   /// Off Android, [VpnConsentAnswer.granted].
