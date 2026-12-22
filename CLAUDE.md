@@ -125,6 +125,14 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   start as `connecting` ends it, and forgets the proxy's login. A session opened
   by an isolate that died before the engine's start is let go after 60 s, also
   with an interface there that did not open it.
+- A system start's isolate lives for the session it opened. While the
+  interface hears the core, the service tells that isolate that its start is up
+  (`sessionConnected`). Every other end of the start destroys its engine: the
+  session's end, a cancel whose handler has returned, and a session another
+  engine opens. So code there that awaits the status does not run on. The one
+  exception is a Disconnect whose handler runs there: the tunnel and the
+  notification go at once, and the engine becomes that handler's, which has as
+  long to finish as in an isolate of its own and asks for `over` as there.
 - A disconnect's handler is started for one session and touches no other: by
   the time its isolate is up the next can have begun. It gets the session's
   number, stops the engine with `EngineStopSession`, which the core refuses

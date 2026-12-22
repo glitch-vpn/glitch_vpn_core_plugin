@@ -513,7 +513,11 @@ class GlitchVpnService : VpnService() {
     // The in-flight handler reads the raised reason, or its decline runs it
     // again. A second engine would race that handler.
     private fun rerunSystemStartHandler(attempt: Long) {
-        if (GlitchVpnCorePlugin.runSystemStartInUi(attempt)) return
+        if (GlitchVpnCorePlugin.runSystemStartInUi(attempt)) {
+            // The attempt is the interface's from here.
+            destroySystemStartEngine()
+            return
+        }
         val engine = systemStartEngine
         if (engine == null) {
             startSystemStartEngine(attempt)
@@ -870,6 +874,13 @@ class GlitchVpnService : VpnService() {
         if (!allowsSession(kind)) {
             sendStartError(intent, "ALWAYS_ON_REQUIRES_VPN", "Android always-on requires a VPN tunnel")
             return Service.START_NOT_STICKY
+        }
+        // Another engine opens the session. Whatever the system start's isolate
+        // held or was about to open is over, and so nothing about this session
+        // can pass for the outcome of that start.
+        if (attempt == null && systemStartEngine != null) {
+            destroySystemStartEngine()
+            systemStarts.finished()
         }
         acquireWakeLock()
         systemStarts.connectBegan()
@@ -1323,9 +1334,17 @@ class GlitchVpnService : VpnService() {
             DisconnectListener.Interface ->
                 Log.i(TAG, "UI attached -> skipping headless disconnect to avoid ANR")
             // The isolate that connected is still listening: it disconnects.
-            DisconnectListener.SystemStart -> {
+            // From here its engine is the handler's, which finishes after the
+            // session has gone, and it can start nothing more.
+            DisconnectListener.SystemStart -> sessionEngine?.let {
                 Log.i(TAG, "UI detached -> system-start engine disconnects")
-                sessionEngine?.let { channelOf(it).invokeMethod("onDisconnectPressed", disconnectSource) }
+                systemStartEngine = null
+                systemStarts.finished()
+                holdHeadlessEngine(headlessDisconnect.adopt(), it)
+                channelOf(it).invokeMethod(
+                    "onDisconnectPressed",
+                    mapOf("source" to disconnectSource, "session" to session),
+                )
             }
             DisconnectListener.Headless -> {
                 Log.i(TAG, "UI detached -> starting headless disconnect")
@@ -1463,6 +1482,9 @@ class GlitchVpnService : VpnService() {
         }
         switching = phase == "switching"
         if (phase == "connected" || phase == "switched") markConnected()
+        // The interface can be the one that hears the core. The isolate that
+        // opened this session then has no other word of its start.
+        if (phase == "connected") systemStartEngine?.let { channelOf(it).invokeMethod("sessionConnected", null) }
         if (inForeground) refreshNotification()
     }
 

@@ -39,7 +39,6 @@ import org.mockito.invocation.InvocationOnMock
  * what they are given. What the service posts runs on [runPosted].
  */
 internal class ServiceRig : AutoCloseable {
-    private val posted = ArrayDeque<Runnable>()
     private val extras = IdentityHashMap<Any, MutableMap<String, Any?>>()
     private val constructions = mutableListOf<MockedConstruction<*>>()
     private val engines = mutableListOf<Engine>()
@@ -50,6 +49,8 @@ internal class ServiceRig : AutoCloseable {
     /** What Android's consent answers; a dialog's intent when it is missing. */
     var consent: Intent? = null
     var consentsRead = 0
+    // A handler is stored for each kind.
+    private val stored = mock(SharedPreferences::class.java)
     var timesBound = 0
     val sentToCore = mutableListOf<Long>()
     val established = mutableListOf<ParcelFileDescriptor>()
@@ -60,6 +61,9 @@ internal class ServiceRig : AutoCloseable {
     init {
         constructions += Mockito.mockConstruction(Handler::class.java) { handler, _ ->
             Mockito.`when`(handler.post(any())).thenAnswer { posted.add(it.getArgument(0)) }
+            Mockito.`when`(handler.postDelayed(any(), Mockito.anyLong())).thenAnswer {
+                delayed.add(it.getArgument<Long>(1) to it.getArgument(0))
+            }
         }
         constructions += Mockito.mockConstruction(Intent::class.java, keeper())
         constructions += Mockito.mockConstruction(Bundle::class.java, keeper())
@@ -90,8 +94,6 @@ internal class ServiceRig : AutoCloseable {
         val packages = mock(PackageManager::class.java) { if (it.method.name == "getApplicationInfo") app else null }
         Mockito.doReturn(packages).`when`(service).packageManager
         Mockito.doReturn("app.example").`when`(service).packageName
-        // A handler is stored for each kind.
-        val stored = mock(SharedPreferences::class.java)
         Mockito.`when`(stored.contains(any())).thenReturn(true)
         Mockito.doReturn(stored).`when`(service)
             .getSharedPreferences(any(), Mockito.anyInt())
@@ -130,6 +132,7 @@ internal class ServiceRig : AutoCloseable {
         when (call.method.name) {
             "startService", "startForegroundService" -> { beforeStart(); service.onStartCommand(call.getArgument(0), 0, 0); null }
             "getPackageName" -> "app.example"
+            "getSharedPreferences" -> stored
             else -> Mockito.RETURNS_DEFAULTS.answer(call)
         }
     }
@@ -138,8 +141,30 @@ internal class ServiceRig : AutoCloseable {
         while (posted.isNotEmpty()) posted.removeFirst().run()
     }
 
+    /** What waits for [delayMs], whether or not it has been called off. */
+    fun runDelayed(delayMs: Long) = delayed.filter { it.first == delayMs }.forEach { it.second.run() }
+
     fun act(action: String) {
         service.onStartCommand(Intent().apply { this.action = action }, 0, 0)
+    }
+
+    /** The engine a [systemStart] finds up, so that it makes none of its own. */
+    fun startEngine(name: String) = Engine(name).also { systemStartEngine = it.engine }
+
+    /** A tunnel's start that reaches the service after the plugin let it through. */
+    fun queueTunnel(attempt: Long): Any? {
+        var refusal: Any? = null
+        val receiver = object : ResultReceiver(null) {
+            override fun onReceiveResult(resultCode: Int, resultData: Bundle?) {
+                refusal = resultData?.getString(GlitchVpnService.EXTRA_ERROR_CODE)
+            }
+        }
+        service.onStartCommand(Intent().apply {
+            action = GlitchVpnService.ACTION_START
+            putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, attempt)
+            putExtra(GlitchVpnService.EXTRA_RESULT_RECEIVER, receiver)
+        }, 0, 0)
+        return refusal
     }
 
     /** Android starts the service by itself; the attempt it names to the handler. */
@@ -186,9 +211,6 @@ internal class ServiceRig : AutoCloseable {
             plugin.onAttachedToActivity(activity)
         }
 
-        /** As a system start's engine is held by the service. */
-        fun asSystemStart() = apply { systemStartEngine = engine }
-
         fun call(method: String, arguments: Any? = null): Any? {
             var given: Any? = null
             plugin.onMethodCall(MethodCall(method, arguments), object : MethodChannel.Result {
@@ -230,9 +252,15 @@ internal class ServiceRig : AutoCloseable {
         constructions.forEach { it.close() }
         vpnService.close()
         pendingIntents.close()
+        posted.clear()
+        delayed.clear()
     }
 
     companion object {
+        // One handler outlives a rig, as the process does the service.
+        private val posted = ArrayDeque<Runnable>()
+        private val delayed = mutableListOf<Pair<Long, Runnable>>()
+
         private val texts = listOf(
             "title", "channel", "connecting", "connected", "disconnecting", "disconnectAction",
             "bytes", "kilobytes", "megabytes", "gigabytes", "terabytes",

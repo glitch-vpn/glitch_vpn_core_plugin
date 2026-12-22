@@ -155,6 +155,18 @@ void main() {
     expect(steps, ['offer']);
   });
 
+  test('a start that another isolate heard out ends as connected', () async {
+    await connect();
+    expect(status.value.status, VpnStatus.connecting);
+    const up = MethodCall('sessionConnected');
+    await GlitchVpnCore.debugOnNativeCall(up);
+    expect(status.value.status, VpnStatus.connected);
+
+    await event(504);
+    await GlitchVpnCore.debugOnNativeCall(up);
+    expect(status.value.status, VpnStatus.disconnected);
+  });
+
   group('the end of a session', () {
     Future<void> sessionEnded() =>
         GlitchVpnCore.debugOnNativeCall(const MethodCall('sessionEnded'));

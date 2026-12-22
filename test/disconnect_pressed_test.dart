@@ -450,6 +450,31 @@ void main() {
       expect(sent('stopTunnel'), {'session': 5});
     });
 
+    test(
+      "is a system start's own, and stays until the handler is done",
+      () async {
+        sessionUp();
+        GlitchVpnCore.debugForgetLocalDisconnectHandler();
+        final handling = GlitchVpnCore.debugOnNativeCall(
+          const MethodCall('onDisconnectPressed', {
+            'source': 'notification',
+            'session': 6,
+          }),
+        );
+        await pumpEventQueue();
+        expect(namedStops, [6]);
+        expect(_sources, [VpnDisconnectSource.notification]);
+        final methods = calls.map((call) => call.method);
+        expect(methods, isNot(contains('cancelSystemStart')));
+        expect(methods, isNot(contains('headlessDisconnectDone')));
+
+        held = false;
+        await GlitchVpnCore.debugOnNativeCall(const MethodCall('sessionEnded'));
+        await handling;
+        expect(calls.last.method, 'headlessDisconnectDone');
+      },
+    );
+
     test('lets go by name when the engine runs for another', () async {
       stopResult = 1;
       await glitchVpnCoreBackgroundDisconnect(const ['session', '5']);
@@ -484,6 +509,28 @@ void main() {
           expect(sent('stopTunnel'), {'session': 5});
         },
       );
+    }
+
+    for (final (ended, asked, done) in [
+      ({'session': 5}, 5, 'headlessDisconnectDone'),
+      ({'cancelledSystemStart': 7}, null, 'cancelledSystemStartDisconnectDone'),
+    ]) {
+      test("in a system start's isolate does nothing once another has begun, "
+          '$ended', () async {
+        source = 'over';
+        GlitchVpnCore.debugForgetLocalDisconnectHandler();
+        await GlitchVpnCore.debugOnNativeCall(
+          MethodCall('onDisconnectPressed', {
+            'source': 'notification',
+            ...ended,
+          }),
+        );
+
+        expect(sent('disconnectPressedSource'), asked);
+        expect(_sources, isEmpty);
+        expect(namedStops, isEmpty);
+        expect(calls.last.method, done);
+      });
     }
 
     test('does nothing once another session has begun', () async {
