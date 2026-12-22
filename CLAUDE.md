@@ -193,7 +193,8 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 - Consuming a new core: tag `v*` in libglitchcore → CI release → bump
   `libglitchcore_version` + `libglitchcore_sha256` **together** in
   `pubspec.yaml`, and copy the core's `THIRD_PARTY_GO_MODULES.txt` at that tag
-  into `assets/`; regenerate bindings only if the header changed.
+  into `assets/`; regenerate bindings only if the header changed. CI fails on
+  an archive that does not match the sha256.
 
 ## 7. Commands
 

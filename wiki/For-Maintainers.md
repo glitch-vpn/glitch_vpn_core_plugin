@@ -73,7 +73,8 @@ and again on the commit the queue puts on `main`; a tag goes on that commit.
 Tag the core, let its CI publish the release, then move
 `libglitchcore_version` **and** `libglitchcore_sha256` in `pubspec.yaml` in the
 same commit, and copy the core's `THIRD_PARTY_GO_MODULES.txt` at that tag into
-`assets/` (CI compares it with the release). New opts keys only work against the core that reads them; shipping
+`assets/` (CI compares it with the release, and the release archive with
+`libglitchcore_sha256`). New opts keys only work against the core that reads them; shipping
 the plugin first means those settings are silently ignored.
 
 ## Working with LLM assistance
