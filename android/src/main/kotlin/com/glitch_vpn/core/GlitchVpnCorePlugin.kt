@@ -152,7 +152,6 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             appContext = binding.applicationContext
         }
         messenger = binding.binaryMessenger
-        GlitchVpnService.dismissIdleNotification(binding.applicationContext)
         instanceChannel = MethodChannel(binding.binaryMessenger, CHANNEL_NAME)
         instanceChannel?.setMethodCallHandler(this)
         val blocked = NetworkBlockedStream(binding.applicationContext)
@@ -382,12 +381,6 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             "alwaysOn" -> {
                 val state = GlitchVpnService.alwaysOnState()
                 result.success(state?.let { hashMapOf("alwaysOn" to it.first, "lockdown" to it.second) })
-            }
-
-            "dismissIdleNotification" -> {
-                val ctx = appContext
-                if (ctx != null) GlitchVpnService.dismissIdleNotification(ctx)
-                result.success(null)
             }
 
             "armSessionGuard" -> result.success(

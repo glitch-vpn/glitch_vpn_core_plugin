@@ -3,7 +3,6 @@ package com.glitch_vpn.core
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
-import kotlin.test.assertTrue
 
 internal class InterfaceDnsTest {
     @Test
@@ -18,13 +17,5 @@ internal class InterfaceDnsTest {
     fun preservesTheResolverSelectedForTheInterface() {
         assertEquals(listOf("198.18.0.2"), interfaceDns(arrayOf("198.18.0.2")))
         assertEquals(listOf("fdfe:dcba:9876::2"), interfaceDns(arrayOf("fdfe:dcba:9876::2")))
-    }
-
-    @Test
-    fun onlyAnIdleProcessLosesTheNotification() {
-        assertTrue(idleNotificationShouldGo(sessionHeld = false, foreground = false))
-        assertFalse(idleNotificationShouldGo(sessionHeld = true, foreground = false))
-        assertFalse(idleNotificationShouldGo(sessionHeld = false, foreground = true))
-        assertFalse(idleNotificationShouldGo(sessionHeld = true, foreground = true))
     }
 }
