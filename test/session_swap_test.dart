@@ -300,10 +300,8 @@ void main() {
       );
       await event(303, '{"ipv4":"203.0.113.5","ipv4Error":""}');
 
-      final phases = <String>[];
-      final sub = VpnSessionChangeChannel.instance.stream.listen(
-        (change) => phases.add(change.phase),
-      );
+      final steps = <VpnSessionChange>[];
+      final sub = VpnSessionChangeChannel.instance.stream.listen(steps.add);
       final replacing = connect(engine: VpnEngine.mihomo, replace: true);
       await untilSwapAsked();
       expect(device.steps, ['start mihomo fd=0 swap=1 dns=1.1.1.1']);
@@ -336,7 +334,10 @@ void main() {
       expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.9');
       await replacing;
 
-      expect(phases, ['switching', 'switched']);
+      expect(steps, [
+        isA<VpnSessionChangeSwitching>(),
+        isA<VpnSessionChangeSwitched>(),
+      ]);
       expect(device.interfaceChecks, 1);
       expect(device.notificationPhases, [
         {'phase': 'switching', 'session': 1},
@@ -394,7 +395,10 @@ void main() {
     expect(VpnStatsChannel.instance.value.downloadBytes, 5);
     expect(VpnStatsChannel.instance.value.durationMs, 4000);
     expect(device.steps.where((step) => step.startsWith('stop')), isEmpty);
-    expect(VpnSessionChangeChannel.instance.value?.reason, 'start');
+    expect(
+      (VpnSessionChangeChannel.instance.value as VpnSessionChangeFailed).reason,
+      VpnSessionChangeReason.start,
+    );
   });
 
   test('the later change wins and the earlier call hears it', () async {
@@ -474,7 +478,10 @@ void main() {
     await event(303, '{"ipv4":"203.0.113.8"}');
     await event(510, older);
     await Future.wait([first, second]);
-    expect(VpnSessionChangeChannel.instance.value?.phase, 'switched');
+    expect(
+      VpnSessionChangeChannel.instance.value,
+      isA<VpnSessionChangeSwitched>(),
+    );
     expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.8');
   });
 
@@ -661,7 +668,10 @@ void main() {
     };
     await connect(replace: true).timeout(const Duration(seconds: 1));
     expect(status.value.status, VpnStatus.connected);
-    expect(VpnSessionChangeChannel.instance.value?.phase, 'switched');
+    expect(
+      VpnSessionChangeChannel.instance.value,
+      isA<VpnSessionChangeSwitched>(),
+    );
   });
 
   test('a reattach recovers the last unanswered change', () async {
@@ -724,13 +734,16 @@ void main() {
     await event(510, change('switched', instance: 'other', engine: 'mihomo'));
     await event(510, change('switched'));
     await event(510, change('switched', engine: 'mihomo', revision: 1));
-    expect(VpnSessionChangeChannel.instance.value?.phase, 'switching');
+    expect(
+      VpnSessionChangeChannel.instance.value,
+      isA<VpnSessionChangeSwitching>(),
+    );
 
     await event(302, '{"engine":"mihomo","total":1}');
     final closing = change('switched', engine: 'mihomo');
     await event(510, closing);
     final outcome = VpnSessionChangeChannel.instance.value!;
-    expect(outcome.phase, 'switched');
+    expect(outcome, isA<VpnSessionChangeSwitched>());
     expect(outcome.id, firstId());
     expect(outcome.replayed, isFalse);
     expect(VpnServerChannel.instance.value?.engine, 'mihomo');
@@ -769,7 +782,10 @@ void main() {
     expect(device.starts, hasLength(1));
 
     await event(510, change('switched', id: id));
-    expect(VpnSessionChangeChannel.instance.value?.phase, 'switched');
+    expect(
+      VpnSessionChangeChannel.instance.value,
+      isA<VpnSessionChangeSwitched>(),
+    );
     expect(VpnSessionChangeChannel.instance.value?.id, id);
   });
 

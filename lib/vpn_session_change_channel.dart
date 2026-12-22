@@ -3,45 +3,60 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:glitch_vpn_core/src/session_change_protocol.dart';
 
+/// Why a session change failed.
+enum VpnSessionChangeReason {
+  /// The new engine did not start and the previous session is still running.
+  start,
+
+  /// A later request took over the change.
+  superseded,
+
+  /// The previous session could not be restored.
+  restore,
+
+  /// The tunnel interface could not be kept.
+  interface;
+
+  bool get endsSession => switch (this) {
+    restore || interface => true,
+    start || superseded => false,
+  };
+
+  bool get leavesPreviousSessionRunning => switch (this) {
+    start => true,
+    superseded || restore || interface => false,
+  };
+}
+
 /// One step of a change of session under a standing tunnel (event 510).
 ///
 /// The [id] matches a request even across replay or lost events. [revision]
 /// orders transitions within a core [instance].
-class VpnSessionChange {
+sealed class VpnSessionChange {
   final String id;
   final String instance;
   final int revision;
 
-  /// One of `switching`, `switched`, or `failed`.
-  final String phase;
   final String engine;
   final String from;
-
-  /// A `failed` change has a reason. `start` leaves the previous session
-  /// running, `superseded` means a later request took over, and `restore` or
-  /// `interface` ends the session.
-  final String? reason;
-  final String? text;
 
   /// The outcome was recovered from a snapshot after the core replayed its data.
   final bool replayed;
   final DateTime at;
-
-  bool get endsSession => reason == 'restore' || reason == 'interface';
 
   const VpnSessionChange({
     this.id = '',
     this.instance = '',
     this.revision = 0,
     this.replayed = false,
-    required this.phase,
     required this.engine,
     required this.from,
-    required this.reason,
-    required this.text,
     required this.at,
   });
 
+  static final _reasonsByName = VpnSessionChangeReason.values.asNameMap();
+
+  /// Returns null for malformed events, including unknown phases or reasons.
   static VpnSessionChange? tryParse(String json, {bool replayed = false}) {
     try {
       final m = jsonDecode(json);
@@ -52,44 +67,97 @@ class VpnSessionChange {
       final phase = m['phase'] as String;
       final engine = m['engine'] as String;
       final from = m['from'] as String;
-      final reason = m['reason'] as String?;
+      final reasonName = m['reason'] as String?;
+      final reason = _reasonsByName[reasonName];
       final text = m['text'] as String?;
       if (!sessionChangeIdentifier.hasMatch(id) ||
           !sessionChangeIdentifier.hasMatch(instance) ||
           revision < 1 ||
           !sessionEngineNames.contains(engine) ||
-          !sessionEngineNames.contains(from) ||
-          !const {'switching', 'switched', 'failed'}.contains(phase)) {
+          !sessionEngineNames.contains(from)) {
         return null;
       }
-      if (phase == 'failed') {
-        if (!const {
-          'start',
-          'superseded',
-          'restore',
-          'interface',
-        }.contains(reason)) {
-          return null;
-        }
-      } else if (reason != null || text != null) {
-        return null;
-      }
-      return VpnSessionChange(
-        id: id,
-        instance: instance,
-        revision: revision,
-        replayed: replayed,
-        phase: phase,
-        engine: engine,
-        from: from,
-        reason: reason,
-        text: text,
-        at: DateTime.now(),
-      );
+      final at = DateTime.now();
+      return switch ((phase, reasonName, text)) {
+        ('switching', null, null) => VpnSessionChangeSwitching(
+          id: id,
+          instance: instance,
+          revision: revision,
+          replayed: replayed,
+          engine: engine,
+          from: from,
+          at: at,
+        ),
+        ('switched', null, null) => VpnSessionChangeSwitched(
+          id: id,
+          instance: instance,
+          revision: revision,
+          replayed: replayed,
+          engine: engine,
+          from: from,
+          at: at,
+        ),
+        ('failed', _, _) when reason != null => VpnSessionChangeFailed(
+          id: id,
+          instance: instance,
+          revision: revision,
+          replayed: replayed,
+          engine: engine,
+          from: from,
+          at: at,
+          reason: reason,
+          text: text,
+        ),
+        _ => null,
+      };
     } catch (_) {
       return null;
     }
   }
+}
+
+/// The core is replacing the engine under the standing tunnel.
+final class VpnSessionChangeSwitching extends VpnSessionChange {
+  const VpnSessionChangeSwitching({
+    super.id,
+    super.instance,
+    super.revision,
+    super.replayed,
+    required super.engine,
+    required super.from,
+    required super.at,
+  });
+}
+
+/// The new engine is running under the standing tunnel.
+final class VpnSessionChangeSwitched extends VpnSessionChange {
+  const VpnSessionChangeSwitched({
+    super.id,
+    super.instance,
+    super.revision,
+    super.replayed,
+    required super.engine,
+    required super.from,
+    required super.at,
+  });
+}
+
+/// The requested session could not take over the tunnel.
+final class VpnSessionChangeFailed extends VpnSessionChange {
+  final VpnSessionChangeReason reason;
+  final String? text;
+
+  const VpnSessionChangeFailed({
+    super.id,
+    super.instance,
+    super.revision,
+    super.replayed,
+    required super.engine,
+    required super.from,
+    required super.at,
+    required this.reason,
+    this.text,
+  });
 }
 
 class VpnSessionChangeChannel {

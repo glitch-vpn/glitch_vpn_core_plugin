@@ -72,6 +72,7 @@ lib/
   src/bindings_generated.dart # ffigen output - do not edit
   src/core_time.dart          # the core's `ts` → DateTime (logs, conn)
   vpn_status_channel.dart     # VpnStatus stream/listenable
+  vpn_session_change_channel.dart # session change steps and failure reasons (510)
   vpn_stats_channel.dart      # traffic/memory/liveness stats
   vpn_logs_channel.dart       # structured logs
   vpn_conn_channel.dart       # connection inspector (opt-in)

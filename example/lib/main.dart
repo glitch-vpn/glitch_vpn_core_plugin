@@ -1009,13 +1009,18 @@ class _CoreTestPageState extends State<CoreTestPage> {
             valueListenable: VpnSessionChangeChannel.instance.listenable,
             builder: (context, change, _) {
               if (change == null) return const SizedBox.shrink();
-              final why = [
-                if (change.reason != null) change.reason,
-                if (change.text != null) change.text,
-              ].join(' ');
+              final step = switch (change) {
+                VpnSessionChangeSwitching() => 'switching',
+                VpnSessionChangeSwitched() => 'switched',
+                VpnSessionChangeFailed() => 'failed',
+              };
+              final details = switch (change) {
+                VpnSessionChangeFailed(:final reason, :final text) =>
+                  ' ${reason.name}${text == null ? '' : ' $text'}',
+                VpnSessionChangeSwitching() || VpnSessionChangeSwitched() => '',
+              };
               return Text(
-                'session change: ${change.phase} ${change.from} → ${change.engine}'
-                '${why.isEmpty ? '' : ' $why'}',
+                'session change: $step ${change.from} → ${change.engine}$details',
                 style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
               );
             },
