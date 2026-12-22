@@ -1265,18 +1265,12 @@ void main() {
     },
   );
 
-  test('the Android system-start owner replays a failure on reclaim', () async {
+  test('the Android system start that hears the core again learns of a failure '
+      'from the replay', () async {
     await sessionUp();
     final failure = change('failed', id: 'ui-owner', reason: 'restore');
     device.engine = '';
-    Future<void>? replay;
-    GlitchVpnCore.debugReclaimStatus = () {
-      replay = snapshot(engine: '', last: failure);
-    };
-
-    await GlitchVpnCore.debugOnNativeCall(const MethodCall('reclaimStatus'));
-    expect(replay, isNotNull);
-    await replay;
+    await snapshot(engine: '', last: failure);
 
     expect(status.value.status, VpnStatus.error);
     expect(device.steps, isNot(contains('finalize')));
@@ -1322,31 +1316,21 @@ void main() {
   }
 
   test(
-    'Android reclaim during a connecting system start ignores the old failure',
+    'an Android replay during a connecting system start ignores the old failure',
     () async {
       final failure = change('failed', id: 'previous', reason: 'interface');
       GlitchVpnCore.debugSystemStartEngineRunning = () =>
           device.engine.isNotEmpty;
-      Future<void>? replay;
-      GlitchVpnCore.debugReclaimStatus = () {
-        replay = snapshot(engine: '', last: failure);
-      };
-      device.duringPreparation = () async {
-        await GlitchVpnCore.debugOnNativeCall(
-          const MethodCall('reclaimStatus'),
-        );
-        await replay;
-      };
+      device.duringPreparation = () => snapshot(engine: '', last: failure);
 
       await GlitchVpnCore.debugRunSystemStart();
-      expect(replay, isNotNull);
       expect(device.engine, 'xray');
       expect(status.value.status, VpnStatus.connecting);
       await event(501);
       expect(status.value.status, VpnStatus.connected);
 
       final current = change('failed', id: 'current', reason: 'restore');
-      replay = null;
+      Future<void>? replay;
       GlitchVpnCore.debugReclaimStatus = () {
         replay = snapshot(engine: '', last: current);
       };

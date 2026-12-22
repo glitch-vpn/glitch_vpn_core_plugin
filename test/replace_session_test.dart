@@ -979,11 +979,4 @@ void main() {
     expect(statuses, [VpnStatus.connecting]);
     await replacing;
   });
-
-  test('an isolate given the events back names the session held', () async {
-    await sessionUp(VpnEngine.xray);
-    await GlitchVpnCore.debugOnNativeCall(const MethodCall('reclaimStatus'));
-    await event(504);
-    expect(device.steps, ['finalize the held one']);
-  });
 }

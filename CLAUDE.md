@@ -100,6 +100,19 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 - On reattach (hot restart, app relaunch over a live tunnel, Windows service)
   the core **replays** connected + 302 + 303 + stats when the status port is
   registered — `initialize()` is all an app needs to restore state.
+- The core has one status port, and on Android several isolates can want it:
+  the interface, a system start's handler and a disconnect's. Each offers its
+  port once (`offerCorePort`), and `CoreListener` hands the core the port of
+  the one to hear it (`nativeSendEventsTo`): the interface shown last, then the
+  handler of the start in progress, then any other. The core changes ports
+  without a gap, so nobody is asked and nobody waits. What it sends before the
+  offer is answered waits in the port (`CoreStatusPort`), and the first
+  `initialize()` reads the running engine ahead of it. `connect()` and
+  `disconnect()` never move the port. An isolate that wants a replay offers its
+  port again, and gets one if it is the one that hears.
+- An isolate names the session it opened when it reports to the Android
+  service. One that hears the core while another opened the session held now
+  means that one (`endedSession`), unless it is a disconnect's handler.
 - 508 and 509 are facts about the Windows service, not about a session.
   With `sessionSwapId`, 508 and an unanswered swap request ask for the
   session owner's 511. It carries the running engine, open change and last

@@ -227,13 +227,16 @@ class GlitchVpnService : VpnService() {
             if (fromBackstop) headlessDisconnect.backstop(id) else headlessDisconnect.done(id)
         }
 
-        /** The UI's engine is gone: the system-start isolate takes the core's events back. */
-        fun onUiDetached() {
-            val engine = systemStartEngine ?: return
-            Handler(Looper.getMainLooper()).post {
-                channelOf(engine).invokeMethod("reclaimStatus", null)
-            }
-        }
+        /** False for a cancelled start's engine, which only waits for its handler to return. */
+        internal fun runsSystemStart(messenger: BinaryMessenger?): Boolean =
+            messenger != null && systemStartEngine?.dartExecutor === messenger
+
+        /**
+         * Points the core's events at a Dart port, 0 for none. The port's
+         * isolate has called `InitDartApiDL`. Returns at once.
+         */
+        @JvmStatic
+        external fun nativeSendEventsTo(port: Long)
 
         /**
          * (always-on, lockdown) while a tunnel runs; null with none or below
@@ -1234,6 +1237,7 @@ class GlitchVpnService : VpnService() {
         if (engine != null) {
             // Let the old handler receive its cancellation after the service stops.
             systemStartEngine = null
+            GlitchVpnCorePlugin.chooseCoreListener()
             val timeout = Runnable { destroyCancelledSystemStartEngine(attempt) }
             cancelledSystemStartEngines[attempt] = CancelledSystemStartEngine(
                 engine, timeout, disconnectDone = listener != DisconnectListener.SystemStart,

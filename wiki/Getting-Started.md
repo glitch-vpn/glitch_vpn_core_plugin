@@ -390,6 +390,10 @@ leaves the foreground at once, and a `connect()` the handler makes later throws
 was. The registered disconnect handler still runs, and the plugin does not
 disconnect after it. A start asked after the cancel runs its handler as usual.
 
+The app can be opened while the handler's isolate is still at work. From then on
+the core's events go to the UI's isolate, and back to the handler's when the
+UI's engine is destroyed.
+
 `start` is `alwaysOn`, `restart`, `boot`, `update` or `quickAction`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and
 otherwise in a fresh one with none of the UI's state, so it calls

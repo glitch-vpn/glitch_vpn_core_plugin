@@ -1,6 +1,5 @@
 import 'dart:convert';
 
-import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core_ffi.dart';
@@ -63,7 +62,6 @@ void main() {
   tearDown(() {
     VpnHotspotChannel.debugInstance = original;
     GlitchVpnCore.debugRegisterStatus = null;
-    GlitchVpnCore.debugReclaimStatus = null;
   });
 
   group('the core event codes', () {
@@ -129,15 +127,6 @@ void main() {
       GlitchVpnCore.debugAttachCoreEvents();
       await _settle();
       expect(registered, 1);
-      expect(core.sent, [true, true]);
-    });
-
-    test('reclaiming the core events sends the state again', () async {
-      var reclaimed = 0;
-      GlitchVpnCore.debugReclaimStatus = () => reclaimed++;
-      await GlitchVpnCore.debugOnNativeCall(const MethodCall('reclaimStatus'));
-      await _settle();
-      expect(reclaimed, 1);
       expect(core.sent, [true, true]);
     });
 

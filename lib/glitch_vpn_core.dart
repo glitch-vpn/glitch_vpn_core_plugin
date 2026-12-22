@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core_ffi.dart';
+import 'package:glitch_vpn_core/src/core_status_port.dart';
 import 'package:glitch_vpn_core/src/session_change_protocol.dart';
 import 'package:glitch_vpn_core/src/vpn_engine.dart';
 import 'package:glitch_vpn_core/vpn_hotspot_channel.dart';
@@ -675,8 +676,9 @@ class GlitchVpnCore {
 
   static int _disconnectsAsked = 0;
 
-  // The session the Android service gave this isolate's last start. Null for a
-  // session another isolate started: the service then takes the one it holds.
+  // The session the Android service gave this isolate's last start. The
+  // service takes the one it holds for null, and for an isolate that hears the
+  // core when another has opened a session since.
   static int? _serviceSession;
 
   /// How long a connect waits for a stop in progress to report its end.
@@ -1315,9 +1317,7 @@ class GlitchVpnCore {
   /// Re-register after UI restore / process death, and tell the hotspot the
   /// core may be a new one.
   static void _attachCoreEvents() {
-    (debugRegisterStatus ?? GlitchVpnCoreFfi.instance.registerStatus)(
-      _onCoreEvent,
-    );
+    (debugRegisterStatus ?? _statusPort.open)(_onCoreEvent);
     VpnHotspotChannel.instance.coreReattached();
   }
 
@@ -1325,6 +1325,13 @@ class GlitchVpnCore {
   /// so the wiring that follows them runs without the native library.
   @visibleForTesting
   static void Function(void Function(int, String))? debugRegisterStatus;
+
+  /// Stands in for the port the native registration opens.
+  @visibleForTesting
+  static CoreStatusPort? debugStatusPort;
+
+  static CoreStatusPort get _statusPort =>
+      debugStatusPort ?? GlitchVpnCoreFfi.instance.statusPort;
 
   @visibleForTesting
   static void Function()? debugReclaimStatus;
@@ -1360,6 +1367,15 @@ class GlitchVpnCore {
     _attachCoreEvents();
 
     instance._startLogRetention();
+    if (_isAndroid && debugRegisterStatus == null) {
+      // Read later, it would overwrite what the core has said since.
+      await _statusPort.beforeEvents(_readRunningEngine);
+    } else {
+      _readRunningEngine();
+    }
+  }
+
+  static void _readRunningEngine() {
     if (_replacing || (_sessionChanges.isNotEmpty && _sessionHeld)) return;
 
     try {
@@ -1373,7 +1389,11 @@ class GlitchVpnCore {
         if (_activeTunnel == null) _proxySession = false;
         _activeTunnel = active;
         VpnStatusChannel.instance.emit(VpnStatus.connected);
-        if (!tracked) GlitchVpnCoreFfi.instance.listenStats(1000);
+        // Android's replay starts them, and the call can wait there for the
+        // stats loop on the main thread.
+        if (!tracked && !_isAndroid) {
+          GlitchVpnCoreFfi.instance.listenStats(1000);
+        }
       } else if (!_serviceStopped && !(_sessionHeld && _sessionInService)) {
         // A service that does not answer reads as no engine too, so a session
         // it carries ends in _reconcileSession only.
@@ -1955,7 +1975,7 @@ class GlitchVpnCore {
   static void _requestSessionReplay() {
     _replayPending = true;
     try {
-      (debugReclaimStatus ?? GlitchVpnCoreFfi.instance.reclaimStatus)();
+      (debugReclaimStatus ?? _statusPort.offerAgain)();
     } catch (_) {}
   }
 
@@ -3576,13 +3596,6 @@ class GlitchVpnCore {
 
   static Future<void> _onNativeCall(MethodCall call) async {
     switch (call.method) {
-      // The UI that held the core's events is gone; this isolate runs the
-      // session the system started and must hear it end.
-      case 'reclaimStatus':
-        _serviceSession = null;
-        _requestSessionReplay();
-        VpnHotspotChannel.instance.coreReattached();
-        break;
       // A system start while this UI isolate holds the core's events.
       case 'runSystemStart':
         final attempt = call.arguments;
