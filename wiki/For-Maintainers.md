@@ -11,6 +11,8 @@ from the pinned core release at build time.
 flutter pub get
 flutter analyze
 flutter test                                  # pure Dart, no native library
+(cd example && flutter build apk --config-only && cd android &&
+  ./gradlew :glitch_vpn_core:testDebugUnitTest)   # the Kotlin tests
 cd example && flutter run -d windows          # live client against a real core
 ```
 
@@ -36,12 +38,14 @@ glitch_vpn_core_example.exe` from an elevated shell.
 1. `flutter analyze` — clean.
 2. `flutter test` — green. New parsers ship with a full payload, a minimal one
    and a garbage case.
-3. The example app exercises the new surface. A knob without example plumbing
+3. A Kotlin change: its tests are green. They run through the example app, as
+   above.
+4. The example app exercises the new surface. A knob without example plumbing
    cannot be checked by hand, so it is not done.
-4. If the core changed too: its own gate passed there, and the contract mirror
+5. If the core changed too: its own gate passed there, and the contract mirror
    is intact — opts keys, `dnsConfig` fields and event codes match the core
    source, not memory.
-5. The two review agents in `.claude/agents/` over the diff.
+6. The two review agents in `.claude/agents/` over the diff.
 
 ## How the pieces fit
 
@@ -65,7 +69,7 @@ is how a new session shows the previous one's data.
 ## Merging
 
 A change, a release commit included, reaches `main` through a pull request and
-the merge queue (`gh pr merge --rebase`). Both CI jobs run on the pull request
+the merge queue (`gh pr merge --rebase`). Every CI job runs on the pull request
 and again on the commit the queue puts on `main`; a tag goes on that commit.
 
 ## Bumping the core

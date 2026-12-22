@@ -2,7 +2,7 @@ name: CI
 
 on:
   pull_request:
-  # The merge queue runs both jobs on the commit it then puts on main.
+  # The merge queue runs every job on the commit it then puts on main.
   merge_group:
 
 permissions:
@@ -31,6 +31,26 @@ jobs:
           cd example
           flutter pub get
           flutter analyze
+
+  kotlin:
+    name: Kotlin tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.44.6
+
+      # The plugin compiles against Flutter's embedding, which only an app's
+      # build brings; --config-only writes that app's Gradle wrapper.
+      - name: Test through the example app
+        run: |
+          cd example
+          flutter build apk --config-only
+          cd android
+          ./gradlew :glitch_vpn_core:testDebugUnitTest --console=plain
 
   bindings:
     name: ffigen bindings match pinned header
