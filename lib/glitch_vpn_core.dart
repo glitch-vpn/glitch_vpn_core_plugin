@@ -1378,15 +1378,7 @@ class GlitchVpnCore {
         // A service that does not answer reads as no engine too, so a session
         // it carries ends in _reconcileSession only.
         VpnStatusChannel.instance.emit(VpnStatus.disconnected);
-        if (_isAndroid) await _dismissIdleNotification();
       }
-    } catch (_) {}
-  }
-
-  static Future<void> _dismissIdleNotification() async {
-    if (!_isAndroid) return;
-    try {
-      await _ch.invokeMethod('dismissIdleNotification');
     } catch (_) {}
   }
 
@@ -3539,10 +3531,7 @@ class GlitchVpnCore {
     }
     await _withTransitionLock(() async {
       final status = VpnStatusChannel.instance.value.status;
-      if (status == VpnStatus.disconnected) {
-        await _dismissIdleNotification();
-        return;
-      }
+      if (status == VpnStatus.disconnected) return;
       if (status == VpnStatus.disconnecting) {
         // A second engineStop can be refused and close the tunnel while the
         // first stop is still closing.

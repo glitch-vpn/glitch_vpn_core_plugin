@@ -73,8 +73,6 @@ class _Device {
         return {'fd': 100 + session, 'session': session};
       case 'stopTunnel':
         steps.add('finalize');
-      case 'dismissIdleNotification':
-        steps.add('dismissIdleNotification');
       case 'showNotificationPhase':
         notificationPhases.add(args);
       case 'armSessionGuard':
@@ -1470,10 +1468,5 @@ void main() {
     expect(status.value.status, VpnStatus.connected);
     expect(VpnIpChannel.instance.value?.ipv4, '203.0.113.5');
     expect(device.steps, ['start xray fd=0 swap=1 dns=1.1.1.1']);
-  });
-
-  test('no session is up: the notification is taken down', () async {
-    await core.disconnect();
-    expect(device.steps, contains('dismissIdleNotification'));
   });
 }

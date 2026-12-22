@@ -167,19 +167,6 @@ class GlitchVpnService : VpnService() {
         @Volatile var inForeground: Boolean = false
             private set
 
-        /**
-         * Takes down a notification whose process died and left it in the shade.
-         * A live session, and a service that is in the foreground for one, keeps
-         * its own.
-         */
-        fun dismissIdleNotification(context: Context) {
-            if (!idleNotificationShouldGo(sessionKind != null, inForeground)) return
-            try {
-                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                nm.cancel(NOTIF_ID)
-            } catch (_: Throwable) {}
-        }
-
         internal fun armSessionGuard(
             swapId: String,
             addresses: List<String>?,
@@ -1286,7 +1273,6 @@ class GlitchVpnService : VpnService() {
         Log.i(TAG, "$source received: $disconnectSource")
         if (cancelSystemStart(disconnectSource)) return Service.START_NOT_STICKY
         if (!heldSession.held && !inForeground) {
-            dismissIdleNotification(this)
             stopSelf()
             return Service.START_NOT_STICKY
         }
@@ -1451,7 +1437,7 @@ class GlitchVpnService : VpnService() {
 
     private fun handleActionUpdate(intent: Intent?): Int {
         // Ignore updates after disconnect - prevents race where a buffered stats update
-        // re-creates the notification after ACTION_FINALIZE already cancelled it.
+        // re-creates the notification after ACTION_FINALIZE took it down.
         if (disconnecting || finalized || !heldSession.held) {
             if (!inForeground) stopSelf()
             Log.i(TAG, "Ignoring ACTION_UPDATE: disconnecting=$disconnecting finalized=$finalized")
@@ -1484,10 +1470,6 @@ class GlitchVpnService : VpnService() {
 
         heldSession.release()
 
-        try {
-            val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-            nm.cancel(NOTIF_ID)
-        } catch (_: Throwable) {}
         leaveForeground()
         destroySystemStartEngine()
         markHeadlessDisconnectFinished()
