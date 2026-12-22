@@ -47,8 +47,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         @Volatile private var primaryChannel: MethodChannel? = null
         @Volatile private var appContext: Context? = null
 
-        // Any engine's plugin may ask for the consent, a headless one's too; the
-        // one attached to the activity opens the dialog and holds the request.
+        // The plugin of the engine that shows the app's activity.
         @Volatile private var activityHost: GlitchVpnCorePlugin? = null
         private val activity: Activity? get() = activityHost?.attachedActivity
 
@@ -93,6 +92,10 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     @Volatile private var attachedActivity: Activity? = null
     private val permissionOnlyConsent = ConsentRequest<Result>()
     private val connectConsent = ConsentRequest<ConnectConsent>()
+
+    // A headless engine has no activity: its dialog opens over the app's, and
+    // the plugin there holds the request.
+    private val consentHost: GlitchVpnCorePlugin? get() = if (attachedActivity != null) this else activityHost
     @Volatile private var permissionOnlyConsentAt = 0L
     @Volatile private var connectConsentAt = 0L
 
@@ -203,7 +206,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 }
                 true
             } else if (requestCode == reqCode.get()) {
-                val open = connectConsent.take()
+                // An asker whose engine is gone would leave a tunnel nobody runs.
+                val open = connectConsent.take()?.takeIf { it.asker.messenger != null }
                 if (open != null && systemStartIsCurrent(open.tunnel.systemStartAttempt, open.result)) {
                     val answer = finishConsent(connectConsentAt, resultCode)
                     if (answer == ConsentClose.GRANTED) {
@@ -555,7 +559,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 val ctx = appContext ?: run { result.success(ConsentClose.REFUSED); return }
                 val prepare = VpnService.prepare(ctx)
                 if (prepare != null) {
-                    val host = activityHost
+                    val host = consentHost
                     val act = host?.attachedActivity ?: run { result.success(ConsentClose.REFUSED); return }
                     val opened = host.permissionOnlyConsent.begin(result, {
                         host.permissionOnlyConsentAt = SystemClock.elapsedRealtime()
@@ -672,13 +676,14 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
         val prepare = VpnService.prepare(ctx)
         if (prepare != null) {
-            val host = activityHost
+            val host = consentHost
             val act = host?.attachedActivity ?: run {
                 result?.error("NO_ACTIVITY", "Activity not attached", null); return
             }
-            // A dialog that never opened is the same refusal connect() already reports.
-            val opened = host.connectConsent.beginReplacing(
-                ConnectConsent(tunnel, result),
+            // No dialog opened, or another connect waits for one that is up:
+            // the same refusal connect() already reports.
+            val opened = host.connectConsent.begin(
+                ConnectConsent(this, tunnel, result),
                 { host.connectConsentAt = SystemClock.elapsedRealtime() },
             ) {
                 act.startActivityForResult(prepare, reqCode.get())
@@ -792,6 +797,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 }
 
 private class ConnectConsent(
+    val asker: GlitchVpnCorePlugin,
     val tunnel: TunnelRequest,
     val result: Result?,
 )

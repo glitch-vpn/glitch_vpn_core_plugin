@@ -20,10 +20,10 @@ import org.mockito.Mockito.mock
 
 internal class VpnConsentRequestTest {
     /** One engine's plugin, and the activities it is attached to one after another. */
-    private class Engine {
+    private class Engine(context: Context) {
         val plugin = GlitchVpnCorePlugin()
         private val binding = mock(FlutterPlugin.FlutterPluginBinding::class.java).also {
-            Mockito.`when`(it.applicationContext).thenReturn(mock(Context::class.java))
+            Mockito.`when`(it.applicationContext).thenReturn(context)
             Mockito.`when`(it.binaryMessenger).thenReturn(mock(BinaryMessenger::class.java))
         }
 
@@ -82,7 +82,13 @@ internal class VpnConsentRequestTest {
     private var now = 60_000L
     private val engines = mutableListOf<Engine>()
 
-    private fun engine() = Engine().also { engines += it }
+    private val servicesStarted = mutableListOf<Intent>()
+    private val context = mock(Context::class.java) { call ->
+        if (call.method.name == "startService") servicesStarted += call.getArgument<Intent>(0)
+        null
+    }
+
+    private fun engine() = Engine(context).also { engines += it }
 
     @BeforeTest
     fun theConsentIsMissing() {
@@ -183,6 +189,58 @@ internal class VpnConsentRequestTest {
         ui.show(screen)
         val asked = headless.ask()
         screen.finishDialog(screen.dialogs.single(), Activity.RESULT_OK)
+        assertEquals(listOf<Any?>("granted"), asked.given)
+    }
+
+    @Test
+    fun aSecondConnectIsRefusedWhileTheFirstWaitsForItsDialog() {
+        val ui = engine()
+        val screen = Screen()
+        ui.show(screen)
+        val first = engine().connect()
+        now += 5_000
+        val second = ui.connect()
+        assertEquals(listOf<Any?>("DENIED"), second.given)
+        assertEquals(emptyList(), first.given)
+        assertEquals(1, screen.dialogs.size)
+
+        screen.finishDialog(screen.dialogs.single(), Activity.RESULT_CANCELED)
+        assertEquals(listOf<Any?>("DENIED"), first.given)
+        assertEquals(1, second.given.size)
+    }
+
+    @Test
+    fun aConnectWhoseEngineIsGoneStartsNoTunnel() {
+        val ui = engine()
+        val screen = Screen()
+        ui.show(screen)
+        val asker = engine()
+        val gone = asker.connect()
+        asker.destroy()
+        screen.finishDialog(screen.dialogs.single(), Activity.RESULT_OK)
+        assertEquals(emptyList(), gone.given)
+        assertEquals(emptyList(), servicesStarted)
+
+        val live = ui.connect()
+        screen.finishDialog(screen.dialogs.last(), Activity.RESULT_OK)
+        assertEquals(emptyList(), live.given)
+        assertEquals(1, servicesStarted.size)
+    }
+
+    @Test
+    fun anEngineWithAnActivityOfItsOwnAsksOverThatOne() {
+        val first = engine()
+        val firstScreen = Screen()
+        first.show(firstScreen)
+        val second = engine()
+        val secondScreen = Screen()
+        second.show(secondScreen)
+        val asked = first.ask()
+        assertEquals(1, firstScreen.dialogs.size)
+        assertEquals(0, secondScreen.dialogs.size)
+
+        second.plugin.onDetachedFromActivity()
+        firstScreen.finishDialog(firstScreen.dialogs.single(), Activity.RESULT_OK)
         assertEquals(listOf<Any?>("granted"), asked.given)
     }
 

@@ -17,20 +17,6 @@ internal class ConsentRequest<T> {
     /** False when a dialog is already open, or [start] threw. */
     fun begin(request: T, stamp: () -> Unit, start: () -> Unit): Boolean {
         if (pending != null) return false
-        return launch(request, stamp, start)
-    }
-
-    /** Replaces a dialog already open. A throw from [start] still clears it. */
-    fun beginReplacing(request: T, stamp: () -> Unit, start: () -> Unit): Boolean =
-        launch(request, stamp, start)
-
-    fun take(): T? {
-        val current = pending
-        pending = null
-        return current
-    }
-
-    private fun launch(request: T, stamp: () -> Unit, start: () -> Unit): Boolean {
         pending = request
         stamp()
         return try {
@@ -40,5 +26,11 @@ internal class ConsentRequest<T> {
             pending = null
             false
         }
+    }
+
+    fun take(): T? {
+        val current = pending
+        pending = null
+        return current
     }
 }
