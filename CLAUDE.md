@@ -128,10 +128,16 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   it records the interface for reuse. In-app HTTP stays outside the tunnel, so
   external-IP resolution happens core-side.
 - Android starts the VpnService by itself (always-on, a sticky restart after
-  the process died). That start never establishes a TUN: the app's
-  system-start handler (`registerSystemStartHandler`) connects in a headless
-  isolate, or the service stops. A TUN with no engine behind it is a
+  a proxy session's process died). That start never establishes a TUN: the
+  app's system-start handler (`registerSystemStartHandler`) connects in a
+  headless isolate, or the service stops. A TUN with no engine behind it is a
   black hole, worse under lockdown.
+- A process that dies with a tunnel up is usually not restarted, always-on
+  included. Its TUN closes first, Android's VPN code unbinds the service before
+  the death is handled, and the service stays without a process, its
+  foreground notification up and not cancellable by the app.
+  `LeftoverServiceCheck`, a provider, stops it at the start of the app's next
+  process.
 - A system start has an attempt id the service hands to its handler. A
   Disconnect while the handler is still preparing cancels the attempt: the
   service stops, and the handler's later `connect()` throws
