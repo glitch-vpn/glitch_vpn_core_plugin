@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # The merge queue runs both jobs on the commit it then puts on main.
+  merge_group:
+
+permissions:
+  contents: read
 
 jobs:
   check:

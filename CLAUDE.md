@@ -187,6 +187,9 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 
 - Conventional commits, English, imperative. Never commit or push unless
   asked.
+- A change, a release commit included, reaches `main` through a pull request
+  and the merge queue (`gh pr merge --rebase`), which runs both CI jobs on the
+  commit it puts on `main`. A tag goes on that commit.
 - Consuming a new core: tag `v*` in libglitchcore → CI release → bump
   `libglitchcore_version` + `libglitchcore_sha256` **together** in
   `pubspec.yaml`, and copy the core's `THIRD_PARTY_GO_MODULES.txt` at that tag
