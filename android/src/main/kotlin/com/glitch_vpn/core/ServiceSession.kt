@@ -31,6 +31,8 @@ internal class ServiceSession<Descriptor : Closeable>(private val onCloseFailed:
     @Volatile var replacing = false
         private set
 
+    val replacingTunnel: Boolean get() = replacing && kind == SessionKind.Tunnel
+
     var notificationSwapRevision = 0L
         private set
 

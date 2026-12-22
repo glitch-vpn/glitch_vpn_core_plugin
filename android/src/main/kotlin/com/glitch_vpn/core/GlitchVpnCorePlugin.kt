@@ -717,7 +717,9 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             return
         }
 
-        val prepare = VpnService.prepare(ctx)
+        // A running tunnel's switch does not ask Android for the VPN again. If
+        // it is no longer this app's, establish() answers null.
+        val prepare = if (GlitchVpnService.replacingTunnel) null else VpnService.prepare(ctx)
         if (prepare != null) {
             val host = consentHost
             val act = host?.attachedActivity ?: run {

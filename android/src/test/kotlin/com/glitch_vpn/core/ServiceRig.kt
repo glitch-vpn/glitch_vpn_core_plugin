@@ -26,6 +26,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentLinkedQueue
 import org.mockito.MockSettings
 import org.mockito.MockedConstruction
 import org.mockito.Mockito
@@ -49,6 +50,9 @@ internal class ServiceRig : AutoCloseable {
     /** What Android's consent answers; a dialog's intent when it is missing. */
     var consent: Intent? = null
     var consentsRead = 0
+
+    /** False once the VPN is no longer this app's. */
+    var establishes = true
     // A handler is stored for each kind.
     private val stored = mock(SharedPreferences::class.java)
     var timesBound = 0
@@ -75,7 +79,7 @@ internal class ServiceRig : AutoCloseable {
         )
         constructions += Mockito.mockConstruction(VpnService.Builder::class.java) { builder, _ ->
             Mockito.`when`(builder.establish()).thenAnswer {
-                mock(ParcelFileDescriptor::class.java).also {
+                if (!establishes) null else mock(ParcelFileDescriptor::class.java).also {
                     Mockito.`when`(it.fd).thenReturn(100 + established.size)
                     established += it
                 }
@@ -138,7 +142,7 @@ internal class ServiceRig : AutoCloseable {
     }
 
     fun runPosted() {
-        while (posted.isNotEmpty()) posted.removeFirst().run()
+        while (true) (posted.poll() ?: return).run()
     }
 
     /** What waits for [delayMs], whether or not it has been called off. */
@@ -211,10 +215,11 @@ internal class ServiceRig : AutoCloseable {
             plugin.onAttachedToActivity(activity)
         }
 
-        fun call(method: String, arguments: Any? = null): Any? {
+        /** The answer, null while there is none; [answered] hears one that comes later too. */
+        fun call(method: String, arguments: Any? = null, answered: (Any?) -> Unit = {}): Any? {
             var given: Any? = null
             plugin.onMethodCall(MethodCall(method, arguments), object : MethodChannel.Result {
-                override fun success(result: Any?) { given = result }
+                override fun success(result: Any?) { given = result; answered(result) }
                 override fun error(code: String, message: String?, details: Any?) { given = "$code: $message" }
                 override fun notImplemented() = error("$method is not implemented")
             })
@@ -227,7 +232,13 @@ internal class ServiceRig : AutoCloseable {
                 "notification" to texts, "engineEnded" to true,
                 "systemStartAttempt" to attempt, "addresses" to addresses,
             ),
-        ).also { opened -> ((opened as? Map<*, *>)?.get("session") as? Long)?.let { session = it } }
+        ).also(::keepSession)
+
+        fun openProxy() = call("startProxySession", mapOf("notification" to texts)).also(::keepSession)
+
+        private fun keepSession(opened: Any?) {
+            ((opened as? Map<*, *>)?.get("session") as? Long)?.let { session = it }
+        }
 
         fun phase(phase: String) = call("showNotificationPhase", mapOf("phase" to phase, "session" to session))
 
@@ -258,8 +269,8 @@ internal class ServiceRig : AutoCloseable {
 
     companion object {
         // One handler outlives a rig, as the process does the service.
-        private val posted = ArrayDeque<Runnable>()
-        private val delayed = mutableListOf<Pair<Long, Runnable>>()
+        private val posted = ConcurrentLinkedQueue<Runnable>()
+        private val delayed = ConcurrentLinkedQueue<Pair<Long, Runnable>>()
 
         private val texts = listOf(
             "title", "channel", "connecting", "connected", "disconnecting", "disconnectAction",
