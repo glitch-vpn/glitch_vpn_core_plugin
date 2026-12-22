@@ -74,7 +74,7 @@ class GlitchVpnService : VpnService() {
         const val RESULT_SESSION_ERROR = -1
 
         private const val NOTIF_CHANNEL_ID = "glitch_vpn_core"
-        private const val NOTIF_ID = 1
+        internal const val NOTIF_ID = 1
         private const val TAG = "GlitchVpnService"
         // Mirrors GlitchVpnCoreConfig.defaultTunMtu in Dart.
         internal const val DEFAULT_TUN_MTU = 1420
@@ -92,6 +92,7 @@ class GlitchVpnService : VpnService() {
         @Volatile var phase: SessionPhase = SessionPhase.Idle
             private set
 
+        internal val isCreated: Boolean get() = instance != null
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
         internal val currentSession: Long? get() = instance?.sessions?.current
 

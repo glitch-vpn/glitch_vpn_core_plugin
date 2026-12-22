@@ -144,6 +144,7 @@ enum VpnSystemStart {
   alwaysOn,
 
   /// The process died with a session up and Android restarted the service.
+  /// It does so for a proxy session, and usually not for a tunnel.
   restart,
 
   /// Boot completed, after the first unlock.
@@ -937,8 +938,8 @@ class GlitchVpnCore {
 
   /// Android: [handler] runs when the system starts the service with no app
   /// session behind it — always-on, boot after unlock, a replaced package, a
-  /// restart after the app's process died, or a quick action of the app's native
-  /// code. It runs after [initialize], in the UI's
+  /// restart after a proxy session's process died, or a quick action of the
+  /// app's native code. It runs after [initialize], in the UI's
   /// isolate when one is up and otherwise in a fresh background isolate with
   /// none of the UI's state: it calls [configure] and
   /// [registerDisconnectPressedHandler] itself if it needs them. It awaits

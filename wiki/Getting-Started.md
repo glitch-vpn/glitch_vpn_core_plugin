@@ -303,11 +303,11 @@ notification and support headless Disconnect after the app is swiped away.
 Ask for notification permission with `requestNotificationPermission`. Pass
 the app's title, other texts and traffic units to
 `connect(notification: VpnNotificationTexts(...))`.
-A notification left up after the process dies, with no session held and the
-service not in the foreground, is cancelled when the plugin attaches, when
-`initialize()` finds no session, and when that notification's Disconnect is
-pressed with no session. One that belongs to a live session, including a
-system start already in the foreground, stays.
+A process that dies with a tunnel up is usually not restarted: Android keeps
+its service, and the notification with it, until the app's process starts again.
+The plugin then stops that service, whether the app or its quick settings tile
+started the process. The notification's own Disconnect takes it down too. A
+service that runs, is starting or waits for Android to restart it is left alone.
 `updateNotification` changes them or the line under the title mid-session. The
 counter shows this app's network traffic since the session started, including
 proxied and direct engine traffic, protocol overhead and app fetches.
@@ -359,7 +359,8 @@ returns with the session still up, throws, or runs longer than 8 seconds,
 the plugin disconnects itself. Null clears the handle.
 
 Android can also start the service itself. Always-on requests a VPN tunnel,
-and Android restarts a sticky service after the process dies. Boot after the
+and Android restarts a proxy session's service after its process dies. It usually
+does not restart the service of a process that died with a tunnel up. Boot after the
 first unlock and package replacement can start it if the app enables
 start-with-system. The plugin passes the reason to the app's registered
 handler so it can reconnect or decline. A quick settings tile or a launcher
