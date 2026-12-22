@@ -35,18 +35,4 @@ internal class ConsentRequestTest {
         assertEquals(1, starts)
         assertEquals("third", slot.pending)
     }
-
-    @Test
-    fun replacingARequestClearsItWhenTheDialogThrows() {
-        val slot = ConsentRequest<String>()
-        assertTrue(slot.begin("first", {}, {}))
-        var stamps = 0
-        assertTrue(slot.beginReplacing("second", { stamps += 1 }, {}))
-        assertEquals(1, stamps)
-        assertEquals("second", slot.pending)
-        assertFalse(
-            slot.beginReplacing("third", {}, { throw ActivityNotFoundException() }),
-        )
-        assertNull(slot.pending)
-    }
 }

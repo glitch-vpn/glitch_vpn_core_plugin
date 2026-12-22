@@ -2414,7 +2414,8 @@ class GlitchVpnCore {
   ///   `CONSENT_CLOSED_AT_ONCE`, `NOTIFICATIONS_DENIED`, `TUN_ERROR`, ...);
   ///   the status reason names it. `CONSENT_CLOSED_AT_ONCE` is the consent
   ///   activity finishing cancelled within 500 ms, which is another app
-  ///   set as always-on VPN. A later cancel stays `DENIED`.
+  ///   set as always-on VPN. A later cancel stays `DENIED`, and so does a
+  ///   connect from another engine while one waits for the consent dialog.
   /// - `FOREGROUND_SERVICE_START_NOT_ALLOWED`: Android refused to start or
   ///   promote the foreground service.
   /// - `ALWAYS_ON_REQUIRES_VPN`: a proxy was requested for Android's
