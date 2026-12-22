@@ -696,6 +696,10 @@ class GlitchVpnCore {
   // core when another has opened a session since.
   static int? _serviceSession;
 
+  // This isolate was started to disconnect [_serviceSession]. Another session
+  // can have begun since, so it ends none but the one it names.
+  static bool _endsNamedSessionOnly = false;
+
   /// How long a connect waits for a stop in progress to report its end.
   static const stopReportLimit = Duration(seconds: 15);
 
@@ -1211,16 +1215,24 @@ class GlitchVpnCore {
   // The status channel starts at disconnected, and [disconnect] treats that
   // as already done. initialize() reads the live engine first, so a handler
   // that then disconnects actually stops it.
-  static Future<void> _runBackgroundDisconnect([
+  static Future<void> _runBackgroundDisconnect({
     int? cancelledSystemStart,
-  ]) async {
+    int? session,
+  }) async {
+    if (session != null) {
+      _serviceSession = session;
+      _endsNamedSessionOnly = true;
+    }
     final initializeEngine = debugBackgroundDisconnectInitialize ?? initialize;
     try {
       await initializeEngine();
     } catch (_) {}
+    final handler = await _storedDisconnectPressedHandler();
+    final source = await _readDisconnectSource(session);
+    if (source == null) return;
     await _finishDisconnect(
-      await _storedDisconnectPressedHandler(),
-      await _readDisconnectSource(),
+      handler,
+      source,
       cancelledSystemStart: cancelledSystemStart,
     );
   }
@@ -1247,7 +1259,8 @@ class GlitchVpnCore {
         );
       }
     }
-    if (cancelledSystemStart != null || _disconnectInProgress()) return;
+    if (cancelledSystemStart != null) return;
+    if (_disconnectInProgress() && !await _endedSessionIsHeld()) return;
     try {
       await (debugBackgroundDisconnect ?? instance.disconnect)();
     } catch (_) {}
@@ -1257,6 +1270,24 @@ class GlitchVpnCore {
     final status = VpnStatusChannel.instance.value.status;
     return status == VpnStatus.disconnecting ||
         status == VpnStatus.disconnected;
+  }
+
+  // With no engine behind it, the session this isolate was started to end reads
+  // as disconnected while the service still holds it.
+  static Future<bool> _endedSessionIsHeld() async {
+    final session = _endsNamedSessionOnly ? _serviceSession : null;
+    return session != null &&
+        VpnStatusChannel.instance.value.status == VpnStatus.disconnected &&
+        await _serviceHolds(session) != false;
+  }
+
+  // Null when the service did not answer.
+  static Future<bool?> _serviceHolds(int session) async {
+    try {
+      return await _ch.invokeMethod<bool>('holdsSession', session);
+    } catch (_) {
+      return null;
+    }
   }
 
   static Future<Future<void> Function(VpnDisconnectSource)?>
@@ -1279,13 +1310,15 @@ class GlitchVpnCore {
     return null;
   }
 
-  // The headless entry has no method-call argument. A failed read is the
+  // Null when [session] is over and another has begun: the handler would write
+  // over what the app has recorded of that one. A failed read is the
   // notification's Disconnect, and the handler still runs.
-  static Future<VpnDisconnectSource> _readDisconnectSource() async {
+  static Future<VpnDisconnectSource?> _readDisconnectSource(
+    int? session,
+  ) async {
     try {
-      return _disconnectSourceFrom(
-        await _ch.invokeMethod('disconnectPressedSource'),
-      );
+      final source = await _ch.invokeMethod('disconnectPressedSource', session);
+      return source == 'over' ? null : _disconnectSourceFrom(source);
     } catch (_) {
       return VpnDisconnectSource.notification;
     }
@@ -1302,7 +1335,11 @@ class GlitchVpnCore {
   @visibleForTesting
   static Future<void> debugRunBackgroundDisconnect([
     int? cancelledSystemStart,
-  ]) => _runBackgroundDisconnect(cancelledSystemStart);
+    int? session,
+  ]) => _runBackgroundDisconnect(
+    cancelledSystemStart: cancelledSystemStart,
+    session: session,
+  );
 
   static Future<void> _reportHeadlessDisconnectDone() async {
     try {
@@ -1441,6 +1478,7 @@ class GlitchVpnCore {
   @visibleForTesting
   static void debugResetInitialization() {
     _ffiInitialization = null;
+    _endsNamedSessionOnly = false;
     _coreUsesService = false;
     _proxySession = false;
     _coreSettings.clear();
@@ -1866,7 +1904,7 @@ class GlitchVpnCore {
     final stopped = _replacedStop = Completer<void>();
     // Once only: the core takes a second stop for a disconnect, and ends the
     // hold with it.
-    if (_askEngineStop()) {
+    if (await _askEngineStop()) {
       await stopped.future.timeout(
         stopReportLimit,
         onTimeout: () => _stopReportOwed = true,
@@ -3508,6 +3546,9 @@ class GlitchVpnCore {
   @visibleForTesting
   static int Function(String engine)? debugEngineStop;
 
+  @visibleForTesting
+  static FutureOr<int> Function(int session)? debugEngineStopSession;
+
   // A stop the core never ends leaves the UI on Disconnecting. Past the
   // limit a connect also stops waiting for it, another disconnect() asks the
   // service for the same finalize its stuck timer would, and does not send a
@@ -3569,7 +3610,8 @@ class GlitchVpnCore {
   }
 
   static Future<void> _disconnect() async {
-    if (_isAndroid || _systemStartAttempt != null) {
+    // A start still pending is never the session this isolate was started for.
+    if (!_endsNamedSessionOnly && (_isAndroid || _systemStartAttempt != null)) {
       try {
         final cancelled = await _ch.invokeMethod<bool>(
           'cancelSystemStart',
@@ -3580,7 +3622,9 @@ class GlitchVpnCore {
     }
     await _withTransitionLock(() async {
       final status = VpnStatusChannel.instance.value.status;
-      if (status == VpnStatus.disconnected) return;
+      // The service can hold a session no engine runs for. One this isolate
+      // was started to end is ended by name.
+      if (status == VpnStatus.disconnected && !_endsNamedSessionOnly) return;
       if (status == VpnStatus.disconnecting) {
         // A second engineStop can be refused and close the tunnel while the
         // first stop is still closing.
@@ -3594,7 +3638,7 @@ class GlitchVpnCore {
       _cancelSessionChanges();
 
       // No report of the stop's end will arrive to do the cleanup.
-      if (!_askEngineStop()) {
+      if (!await _askEngineStop()) {
         _cancelSessionChanges();
         _clearStopPending();
         await _stopSessionSilently();
@@ -3613,8 +3657,23 @@ class GlitchVpnCore {
     }
   }
 
+  // A stop that could not be asked is a refused one.
+  static Future<bool> _stopNamedSession(int session) async {
+    try {
+      final FutureOr<int> Function(int) stop =
+          debugEngineStopSession ?? GlitchVpnCoreFfi.instance.engineStopSession;
+      return await stop(session) == 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
   /// False when no core runs, or it refused the stop: no report will follow.
-  static bool _askEngineStop() {
+  static Future<bool> _askEngineStop() async {
+    final session = _serviceSession;
+    if (_endsNamedSessionOnly && session != null) {
+      return _stopNamedSession(session);
+    }
     final active = _runningEngine();
     // `_activeTunnel` may be empty after UI restore.
     final engine = active.isNotEmpty ? active : _activeTunnel ?? '';
@@ -4520,9 +4579,10 @@ Future<void> glitchVpnCoreSystemStart(List<String> args) async {
 
 /// Headless disconnect when no isolate is up. Runs the handler stored by
 /// [GlitchVpnCore.registerDisconnectPressedHandler]. If that leaves the
-/// session up, the plugin disconnects itself. An argument is the system start
-/// the Disconnect has cancelled: there is no session to stop then. The service
-/// destroys this engine when this function reports that it has returned.
+/// session up, the plugin disconnects itself. The arguments are `session` and
+/// the service's number of the one to disconnect, or `systemStart` and the
+/// attempt the Disconnect has cancelled: there is no session to stop then. The
+/// service destroys this engine when this function reports that it has returned.
 @pragma('vm:entry-point')
 Future<void> glitchVpnCoreBackgroundDisconnect(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -4533,8 +4593,10 @@ Future<void> glitchVpnCoreBackgroundDisconnect(List<String> args) async {
     DartPluginRegistrant.ensureInitialized();
   } catch (_) {}
   try {
+    final number = args.length == 2 ? int.tryParse(args.last) : null;
     await GlitchVpnCore._runBackgroundDisconnect(
-      args.isEmpty ? null : int.tryParse(args.first),
+      cancelledSystemStart: args.firstOrNull == 'systemStart' ? number : null,
+      session: args.firstOrNull == 'session' ? number : null,
     );
     // The stop ends in this isolate only when the core reports it.
     await GlitchVpnCore.awaitStopReported();

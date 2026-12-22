@@ -90,7 +90,10 @@ internal class ServiceRig : AutoCloseable {
         val packages = mock(PackageManager::class.java) { if (it.method.name == "getApplicationInfo") app else null }
         Mockito.doReturn(packages).`when`(service).packageManager
         Mockito.doReturn("app.example").`when`(service).packageName
-        Mockito.doReturn(mock(SharedPreferences::class.java)).`when`(service)
+        // A handler is stored for each kind.
+        val stored = mock(SharedPreferences::class.java)
+        Mockito.`when`(stored.contains(any())).thenReturn(true)
+        Mockito.doReturn(stored).`when`(service)
             .getSharedPreferences(any(), Mockito.anyInt())
         service.onCreate()
     }
@@ -120,9 +123,12 @@ internal class ServiceRig : AutoCloseable {
         null
     }
 
+    /** Runs between an isolate's request and the service's answer. */
+    var beforeStart: () -> Unit = {}
+
     private val context = mock(Context::class.java) { call ->
         when (call.method.name) {
-            "startService", "startForegroundService" -> { service.onStartCommand(call.getArgument(0), 0, 0); null }
+            "startService", "startForegroundService" -> { beforeStart(); service.onStartCommand(call.getArgument(0), 0, 0); null }
             "getPackageName" -> "app.example"
             else -> Mockito.RETURNS_DEFAULTS.answer(call)
         }
@@ -134,6 +140,13 @@ internal class ServiceRig : AutoCloseable {
 
     fun act(action: String) {
         service.onStartCommand(Intent().apply { this.action = action }, 0, 0)
+    }
+
+    /** Android starts the service by itself; the attempt it names to the handler. */
+    fun systemStart(): Long {
+        act(GlitchVpnService.ACTION_QUICK_START)
+        val starts = GlitchVpnService::class.java.getDeclaredField("systemStarts").apply { isAccessible = true }
+        return checkNotNull((starts.get(service) as SystemStartSession).attempt)
     }
 
     /** One engine's isolate, as its plugin sees it. */

@@ -97,6 +97,16 @@ class GlitchVpnService : VpnService() {
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
         internal val currentSession: Long? get() = instance?.sessions?.current
 
+        internal fun holds(session: Long): Boolean =
+            instance?.let { it.heldSession.held && it.sessions.isCurrent(session) } == true
+
+        /** [session], null for a cancelled start, is over, and another is held or a system start is preparing one. */
+        internal fun hasBegunAnotherThan(session: Long?): Boolean {
+            val service = instance ?: return false
+            return (session == null || !service.sessions.isCurrent(session)) &&
+                (service.heldSession.held || service.systemStarts.attempt != null)
+        }
+
         internal val proxyMayReplace: Boolean get() = instance?.allowsSession(SessionKind.Proxy) ?: true
 
         /**
@@ -559,7 +569,7 @@ class GlitchVpnService : VpnService() {
     // so a done signal during that entry already has somewhere to land.
     private fun startHeadlessEngine(
         entrypoint: String,
-        arguments: List<String>? = null,
+        arguments: List<String>,
         beforeEntry: ((FlutterEngine) -> Unit)? = null,
     ): FlutterEngine? {
         var engine: FlutterEngine? = null
@@ -1276,7 +1286,7 @@ class GlitchVpnService : VpnService() {
                 DisconnectListener.SystemStart ->
                     engine?.let { channelOf(it).invokeMethod("onDisconnectPressed", message) }
                 // The start ran in an interface that has gone since.
-                DisconnectListener.Headless -> startHeadlessDisconnect(source, attempt)
+                DisconnectListener.Headless -> startHeadlessDisconnect(source, listOf("systemStart", "$attempt"))
                 null -> Unit
             }
         }
@@ -1319,7 +1329,7 @@ class GlitchVpnService : VpnService() {
             }
             DisconnectListener.Headless -> {
                 Log.i(TAG, "UI detached -> starting headless disconnect")
-                startHeadlessDisconnect(disconnectSource)
+                startHeadlessDisconnect(disconnectSource, listOf("session", "$session"))
             }
         }
 
@@ -1396,9 +1406,8 @@ class GlitchVpnService : VpnService() {
         revokeWatches.stop()
     }
 
-    // [cancelledSystemStart] is the start this Disconnect has ended: the handler
-    // is told, and there is no session to stop.
-    private fun startHeadlessDisconnect(disconnectSource: String, cancelledSystemStart: Long? = null) {
+    // [ended] is what the Disconnect ends, as the Dart entry reads it.
+    private fun startHeadlessDisconnect(disconnectSource: String, ended: List<String>) {
         val id = headlessDisconnect.begin()
         if (id == null) {
             Log.i(TAG, "Headless engine already running")
@@ -1409,10 +1418,7 @@ class GlitchVpnService : VpnService() {
         // point reports done, so the handler can finish after the core's
         // stop. A request that arrives while it is still up starts another;
         // each one is destroyed by its own done signal or this timer.
-        val engine = startHeadlessEngine(
-            "glitchVpnCoreBackgroundDisconnect",
-            cancelledSystemStart?.let { listOf(it.toString()) },
-        ) {
+        val engine = startHeadlessEngine("glitchVpnCoreBackgroundDisconnect", ended) {
             holdHeadlessEngine(id, it)
         }
         if (engine == null) {
