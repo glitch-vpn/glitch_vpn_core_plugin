@@ -95,6 +95,7 @@ class GlitchVpnService : VpnService() {
 
         internal val isCreated: Boolean get() = instance != null
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
+        internal val replacingTunnel: Boolean get() = instance?.heldSession?.replacingTunnel == true
         internal val currentSession: Long? get() = instance?.sessions?.current
 
         internal fun holds(session: Long): Boolean =
@@ -929,8 +930,7 @@ class GlitchVpnService : VpnService() {
         if (!bindCoreCalls()) return answer(false)
         val session = sessions.current
         sessionGuards.arm(swapId, session, { mainHandler.post(it) }, awaited, answer) {
-            prepare(this) == null &&
-                heldSession.standsFor(interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)) &&
+            heldSession.standsFor(interfaceFrom(addresses, routes, dns, mtu, splitType, splitApps)) &&
                 sessions.isCurrent(session) && !disconnecting && instance === this
         }
     }
