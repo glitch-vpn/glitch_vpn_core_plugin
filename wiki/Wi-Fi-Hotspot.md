@@ -100,7 +100,7 @@ reconfigure that restarts the access point is never told as `false`: the whole
 state goes again as `on: true`, so the core keeps blocking meanwhile, and one
 Windows refuses before stopping leaves the hotspot on and the state `on: true`.
 A stop whose outcome is unknown leaves what the plugin believed. The state is sent again on every change and whenever the
-core may be a new one: `GlitchVpnCore.initialize`, a status port reclaim, every
+core may be a new one: `GlitchVpnCore.initialize`, every
 engine connecting event, and the service reattached event (508). A state the
 core did not take is sent again at every poll until it does, whatever the
 hotspot is doing. A core that has not taken `on: true` within three polls

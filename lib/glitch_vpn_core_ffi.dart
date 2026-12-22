@@ -4,7 +4,9 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:developer' as developer;
 import 'package:ffi/ffi.dart' as pkg;
+import 'package:flutter/services.dart';
 import 'src/bindings_generated.dart';
+import 'src/core_status_port.dart';
 
 enum GlitchVpnCoreFfiEventCode {
   engineConnecting(500),
@@ -126,19 +128,26 @@ class GlitchVpnCoreFfi {
     }
     _lib = lib;
     _bindings = GlitchCoreBindings(lib);
-    _registerStatusPort = _lib
+    final registerStatusPort = _lib
         .lookupFunction<ffi.Void Function(ffi.Int64), void Function(int)>(
           'RegisterStatusPort',
         );
+    statusPort = CoreStatusPort(
+      (port) => Platform.isAndroid
+          // Several isolates share the core there, and it has one status port:
+          // the plugin's native side gives it the port of the one to hear it.
+          ? const MethodChannel(
+              'glitch_vpn_core',
+            ).invokeMethod<void>('offerCorePort', port.nativePort)
+          : registerStatusPort(port.nativePort),
+    );
   }
 
   static final GlitchVpnCoreFfi instance = GlitchVpnCoreFfi._();
 
   late final GlitchCoreBindings _bindings;
   late final ffi.DynamicLibrary _lib;
-  late final void Function(int) _registerStatusPort;
-
-  ReceivePort? _statusPort;
+  late final CoreStatusPort statusPort;
 
   static ffi.DynamicLibrary _openLib() {
     if (Platform.isWindows) return ffi.DynamicLibrary.open('libglitchcore.dll');
@@ -156,29 +165,12 @@ class GlitchVpnCoreFfi {
     initCtl();
   }
 
-  /// Points the core's events back at this isolate, which registered before
-  /// another isolate took them over; the core replays the live session.
-  void reclaimStatus() {
-    final port = _statusPort;
-    if (port != null) _registerStatusPort(port.sendPort.nativePort);
-  }
+  /// Has the core replay the live session to the port [registerStatus] opened.
+  /// On Android, where another isolate can be the one that hears the core, it
+  /// then stays that one.
+  void reclaimStatus() => statusPort.offerAgain();
 
-  void registerStatus(void Function(int, String) cb) {
-    _statusCallback = cb;
-    if (_statusPort != null) return;
-
-    final port = ReceivePort();
-    _statusPort = port;
-    _registerStatusPort(port.sendPort.nativePort);
-
-    port.listen((dynamic msg) {
-      if (msg is List && msg.length == 2) {
-        final code = msg[0] as int;
-        final message = msg[1] as String;
-        _statusCallback?.call(code, message);
-      }
-    });
-  }
+  void registerStatus(void Function(int, String) cb) => statusPort.open(cb);
 
   String _consumeCString(ffi.Pointer<ffi.Char> ptr, String fallback) {
     if (ptr == ffi.nullptr) return fallback;
@@ -450,11 +442,5 @@ class GlitchVpnCoreFfi {
     }
   }
 
-  void dispose() {
-    _statusCallback = null;
-    _statusPort?.close();
-    _statusPort = null;
-  }
-
-  static void Function(int, String)? _statusCallback;
+  void dispose() => statusPort.close();
 }

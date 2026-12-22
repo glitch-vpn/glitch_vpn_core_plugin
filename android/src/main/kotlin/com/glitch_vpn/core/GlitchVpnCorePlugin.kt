@@ -18,6 +18,7 @@ import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
@@ -50,6 +51,21 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         // The plugin of the engine that shows the app's activity.
         @Volatile private var activityHost: GlitchVpnCorePlugin? = null
         private val activity: Activity? get() = activityHost?.attachedActivity
+
+        @VisibleForTesting
+        internal var sendCoreEventsTo: (port: Long) -> Unit = { GlitchVpnService.nativeSendEventsTo(it) }
+
+        private val coreListener = CoreListener<GlitchVpnCorePlugin>(
+            claim = { it.claim },
+            send = { sendCoreEventsTo(it) },
+        )
+        private var timesShown = 0
+
+        // Opened the session the service was asked for last.
+        private var opener: GlitchVpnCorePlugin? = null
+
+        /** For a system start's engine that is no longer one. */
+        internal fun chooseCoreListener() = coreListener.choose()
 
         private val reqCode = AtomicInteger(40010)
 
@@ -90,6 +106,11 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     }
 
     @Volatile private var attachedActivity: Activity? = null
+
+    // Kept when the activity goes: this engine still outranks the handlers'.
+    private var shownAt = 0
+    private val claim: Int
+        get() = coreClaim(shownAt, systemStart = GlitchVpnService.runsSystemStart(messenger))
     private val permissionOnlyConsent = ConsentRequest<Result>()
     private val connectConsent = ConsentRequest<ConnectConsent>()
 
@@ -177,8 +198,9 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         attachedCount = (attachedCount - 1).coerceAtLeast(0)
         if (primaryChannel != null && primaryChannel == instanceChannel) {
             primaryChannel = null
-            GlitchVpnService.onUiDetached()
         }
+        coreListener.gone(this)
+        if (opener === this) opener = null
         instanceChannel?.setMethodCallHandler(null)
         instanceChannel = null
         networkBlockedStream?.onCancel(null)
@@ -197,6 +219,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         if (instanceChannel != null) {
             primaryChannel = instanceChannel
         }
+        shownAt = ++timesShown
+        coreListener.choose()
 
         binding.addActivityResultListener { requestCode, resultCode, _ ->
             if (requestCode == PERM_ONLY_VPN_REQ_CODE) {
@@ -270,6 +294,11 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
     override fun onMethodCall(call: MethodCall, result: Result) {
         when (call.method) {
             "getPlatformVersion" -> result.success("Android ${Build.VERSION.RELEASE}")
+
+            "offerCorePort" -> {
+                coreListener.offer(this, (call.arguments as Number).toLong())
+                result.success(null)
+            }
 
             // Private, never pruned, and left out of backups: mihomo keeps its
             // cache.db here, state that belongs to this install only.
@@ -729,6 +758,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                         } else {
                             null
                         }
+                        opener = this@GlitchVpnCorePlugin
                         if (!kind.startIsReady(fd)) result?.error("NO_FD", "Service returned invalid FD", null)
                         else result?.success(hashMapOf(
                             "fd" to fd,
@@ -773,9 +803,15 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         })
     }
 
-    // An isolate that did not start the session names none: it means the one held now.
-    private fun MethodCall.endedSession(): Long? =
-        argument<Number>("session")?.toLong() ?: GlitchVpnService.currentSession
+    // An isolate that did not start the session names none: it means the one
+    // held now. So does the interface, or a system start's handler, that hears
+    // the core and still names its own after another has opened a session.
+    private fun MethodCall.endedSession(): Long? {
+        val named = argument<Number>("session")?.toLong()
+        val hearsAnothers = coreListener.hears(this@GlitchVpnCorePlugin) &&
+            opener !== this@GlitchVpnCorePlugin && claim != HANDLER_CLAIM
+        return named.takeUnless { hearsAnothers } ?: GlitchVpnService.currentSession
+    }
 
     private fun sendSessionEnd(action: String, call: MethodCall) = sendServiceAction(action) {
         call.endedSession()?.let { putExtra(GlitchVpnService.EXTRA_SESSION, it) }

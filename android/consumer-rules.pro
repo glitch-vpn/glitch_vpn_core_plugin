@@ -3,6 +3,7 @@
     private native java.lang.String nativeEngineTraffic();
     private native void nativeEngineUnderlyingNetwork(int, long, int, int);
     private native boolean nativeBindSessionGuard();
+    public static native void nativeSendEventsTo(long);
     public static boolean confirmSessionGuard(java.lang.String);
     public static void finishSessionGuard(java.lang.String);
 }
