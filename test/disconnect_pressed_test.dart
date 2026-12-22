@@ -5,6 +5,7 @@ import 'dart:ui';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core.dart';
+import 'package:glitch_vpn_core/src/core_status_port.dart';
 import 'package:glitch_vpn_core/vpn_status_channel.dart';
 
 const _channel = MethodChannel('glitch_vpn_core');
@@ -350,6 +351,157 @@ void main() {
       expect(_disconnects, 0);
     },
   );
+
+  group('an isolate started to disconnect a session', () {
+    late List<MethodCall> calls;
+    late List<int> namedStops;
+    late int stopResult;
+    late String engine;
+    late CoreStatusPort port;
+    Object? source;
+    late Function? stored;
+    late bool held;
+
+    setUp(() {
+      calls = [];
+      stored = _disconnectThenThrow;
+      held = true;
+      namedStops = [];
+      stopResult = 0;
+      source = 'notification';
+      engine = 'xray';
+      port = CoreStatusPort((_) async {});
+      GlitchVpnCore.debugAndroid = true;
+      GlitchVpnCore.debugWindowsInitialization = (
+        isDebug: true,
+        setUseServiceIPC: (_) {},
+        initialize: () async {},
+      );
+      GlitchVpnCore.debugStatusPort = port;
+      GlitchVpnCore.debugBackgroundDisconnectInitialize = null;
+      GlitchVpnCore.debugBackgroundDisconnect = null;
+      GlitchVpnCore.debugActiveEngine = () => engine;
+      GlitchVpnCore.debugEngineStop = (_) => fail('stopped without a name');
+      GlitchVpnCore.debugEngineStopSession = (session) {
+        namedStops.add(session);
+        return stopResult;
+      };
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(_channel, (call) async {
+            calls.add(call);
+            if (call.method == 'stopTunnel') held = false;
+            return switch (call.method) {
+              'disconnectPressedHandler' =>
+                stored == null ? null : handleOf(stored!),
+              'holdsSession' => held,
+              'disconnectPressedSource' => source,
+              'cancelSystemStart' => true,
+              _ => null,
+            };
+          });
+    });
+
+    tearDown(() {
+      port.close();
+      GlitchVpnCore.debugStatusPort = null;
+      GlitchVpnCore.debugWindowsInitialization = null;
+      GlitchVpnCore.debugEngineStopSession = null;
+      GlitchVpnCore.debugResetInitialization();
+      GlitchVpnCore.debugAndroid = false;
+    });
+
+    Object? sent(String method) =>
+        calls.singleWhere((call) => call.method == method).arguments;
+
+    test('stops the engine for that session only', () async {
+      unawaited(glitchVpnCoreBackgroundDisconnect(const ['session', '5']));
+      await pumpEventQueue();
+
+      expect(sent('disconnectPressedSource'), 5);
+      expect(namedStops, [5]);
+      expect(sent('showNotificationPhase'), {
+        'phase': 'disconnecting',
+        'session': 5,
+      });
+      expect(
+        calls.map((call) => call.method),
+        isNot(contains('cancelSystemStart')),
+      );
+    });
+
+    test('names the session though no engine reads as running', () async {
+      engine = '';
+      stopResult = 1;
+      await glitchVpnCoreBackgroundDisconnect(const ['session', '5']);
+
+      expect(namedStops, [5]);
+      expect(sent('stopTunnel'), {'session': 5});
+    });
+
+    test("waits for the core's answer to its stop", () async {
+      final answer = Completer<int>();
+      GlitchVpnCore.debugEngineStopSession = (_) => answer.future;
+      final entry = glitchVpnCoreBackgroundDisconnect(const ['session', '5']);
+      await pumpEventQueue();
+      expect(calls.map((call) => call.method), isNot(contains('stopTunnel')));
+
+      answer.complete(1);
+      await entry;
+      expect(sent('stopTunnel'), {'session': 5});
+    });
+
+    test('lets go by name when the engine runs for another', () async {
+      stopResult = 1;
+      await glitchVpnCoreBackgroundDisconnect(const ['session', '5']);
+
+      expect(namedStops, [5]);
+      expect(sent('stopTunnel'), {'session': 5});
+      expect(calls.last.method, 'headlessDisconnectDone');
+    });
+
+    test('lets go by name when the stop cannot be asked', () async {
+      GlitchVpnCore.debugEngineStopSession = (_) => throw StateError('isolate');
+      await glitchVpnCoreBackgroundDisconnect(const ['session', '5']);
+
+      expect(sent('stopTunnel'), {'session': 5});
+      expect(VpnStatusChannel.instance.value.status, VpnStatus.disconnected);
+    });
+
+    for (final (name, handler) in [
+      ('no', null),
+      ('a stale', _wrongSignature),
+      ('a failing', _throwingDisconnect),
+    ]) {
+      test(
+        'ends a session with no engine at once, with $name handler',
+        () async {
+          engine = '';
+          stopResult = 1;
+          stored = handler;
+          await glitchVpnCoreBackgroundDisconnect(const ['session', '5']);
+
+          expect(namedStops, [5]);
+          expect(sent('stopTunnel'), {'session': 5});
+        },
+      );
+    }
+
+    test('does nothing once another session has begun', () async {
+      source = 'over';
+      await glitchVpnCoreBackgroundDisconnect(const ['session', '5']);
+
+      expect(_sources, isEmpty);
+      expect(namedStops, isEmpty);
+      expect(calls.last.method, 'headlessDisconnectDone');
+    });
+
+    test('for a cancelled start names the attempt', () async {
+      await glitchVpnCoreBackgroundDisconnect(const ['systemStart', '7']);
+
+      expect(sent('disconnectPressedSource'), isNull);
+      expect(sent('cancelSystemStart'), 7);
+    });
+  });
 
   test(
     'the entry point reports done after the handler and the fallback',

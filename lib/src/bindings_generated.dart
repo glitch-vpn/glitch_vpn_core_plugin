@@ -148,6 +148,17 @@ class GlitchCoreBindings {
   late final _EngineStop =
       _EngineStopPtr.asFunction<int Function(ffi.Pointer<ffi.Char>)>();
 
+  int EngineStopSession(int platformSession) {
+    return _EngineStopSession(platformSession);
+  }
+
+  late final _EngineStopSessionPtr =
+      _lookup<ffi.NativeFunction<ffi.Int Function(ffi.Int64)>>(
+        'EngineStopSession',
+      );
+  late final _EngineStopSession =
+      _EngineStopSessionPtr.asFunction<int Function(int)>();
+
   int EngineIsRunning(ffi.Pointer<ffi.Char> cEngineID) {
     return _EngineIsRunning(cEngineID);
   }

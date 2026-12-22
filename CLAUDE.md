@@ -125,6 +125,12 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   start as `connecting` ends it, and forgets the proxy's login. A session opened
   by an isolate that died before the engine's start is let go after 60 s, also
   with an interface there that did not open it.
+- A disconnect's handler is started for one session and touches no other: by
+  the time its isolate is up the next can have begun. It gets the session's
+  number, stops the engine with `EngineStopSession`, which the core refuses
+  once it has accepted a start with another name, and reports to the service by
+  that number. Before the app's handler runs, `disconnectPressedSource` answers
+  `over` if another session has begun, and nothing runs then.
 - 508 and 509 are facts about the Windows service, not about a session.
   With `sessionSwapId`, 508 and an unanswered swap request ask for the
   session owner's 511. It carries the running engine, open change and last

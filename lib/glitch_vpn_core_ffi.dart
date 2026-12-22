@@ -235,6 +235,18 @@ class GlitchVpnCoreFfi {
     }
   }
 
+  /// Stops whatever engine starts or runs for the session a start named in
+  /// `platformSession`; 0 too while its stop is under way. Refused, with no
+  /// event, once the core has accepted a start with another name.
+  ///
+  /// Off the calling thread: the core waits for its stats loop first.
+  Future<int> engineStopSession(int platformSession) =>
+      Isolate.run(() => _engineStopSessionSync(platformSession));
+
+  @pragma('vm:entry-point')
+  static int _engineStopSessionSync(int platformSession) =>
+      GlitchCoreBindings(_openLib()).EngineStopSession(platformSession);
+
   bool engineIsRunning(String engineId) {
     final enginePtr = engineId.toNativeUtf8();
     try {

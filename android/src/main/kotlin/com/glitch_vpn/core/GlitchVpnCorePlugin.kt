@@ -360,6 +360,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 null -> null
             })
 
+            "holdsSession" -> result.success(GlitchVpnService.holds((call.arguments as Number).toLong()))
+
             "proxyMayReplace" -> result.success(GlitchVpnService.proxyMayReplace)
 
             "registerSystemStartHandler" -> {
@@ -379,7 +381,12 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                 result.success(PluginPrefs.disconnectPressedHandle(ctx))
             }
 
-            "disconnectPressedSource" -> result.success(headlessDisconnectSource)
+            // Asked with the session to disconnect, or with none for a start that was cancelled.
+            "disconnectPressedSource" -> {
+                val session = (call.arguments as? Number)?.toLong()
+                val over = GlitchVpnService.hasBegunAnotherThan(session)
+                result.success(if (over) "over" else headlessDisconnectSource)
+            }
 
             // The headless entry has returned. That is when its engine is destroyed.
             "headlessDisconnectDone" -> {
