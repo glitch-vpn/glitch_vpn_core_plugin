@@ -26,8 +26,12 @@ internal class HeadlessDisconnect {
 
     fun begin(): Int? {
         if (openId != null) return null
+        return adopt().also { openId = it }
+    }
+
+    /** An engine that is up already runs the handler. It is dropped as the others are, and opens no request. */
+    fun adopt(): Int {
         val id = ++nextId
-        openId = id
         alive.add(id)
         return id
     }

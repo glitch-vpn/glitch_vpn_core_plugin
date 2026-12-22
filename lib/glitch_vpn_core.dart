@@ -3683,6 +3683,12 @@ class GlitchVpnCore {
 
   static Future<void> _onNativeCall(MethodCall call) async {
     switch (call.method) {
+      // The interface hears the core, and this isolate's start is up.
+      case 'sessionConnected':
+        if (VpnStatusChannel.instance.value.status == VpnStatus.connecting) {
+          VpnStatusChannel.instance.emit(VpnStatus.connected);
+        }
+        break;
       // The service has let the session go, whichever isolate heard its end.
       case 'sessionEnded':
         // The core's own word of it says why it ended. That is in no order with
@@ -3715,16 +3721,30 @@ class GlitchVpnCore {
         final cancelled = args is Map
             ? args['cancelledSystemStart'] as int?
             : null;
+        // Named to a system start's isolate, whose engine stays from now on for
+        // the handler alone.
+        final session = args is Map ? args['session'] as int? : null;
+        if (session != null) {
+          _serviceSession = session;
+          _endsNamedSessionOnly = true;
+        }
         try {
           final handler =
               _onDisconnectPressedHandler ??
               await _storedDisconnectPressedHandler();
+          // The next session can have begun before this isolate got to it.
+          if ((session ?? cancelled) != null &&
+              await _readDisconnectSource(session) == null) {
+            return;
+          }
           await _finishDisconnect(
             handler,
             _disconnectSourceFrom(args is Map ? args['source'] : args),
             cancelledSystemStart: cancelled,
           );
+          if (session != null) await awaitStopReported();
         } finally {
+          if (session != null) await _reportHeadlessDisconnectDone();
           if (cancelled != null) {
             await _reportSystemStartDone(
               'cancelledSystemStartDisconnectDone',

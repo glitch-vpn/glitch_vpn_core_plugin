@@ -25,6 +25,18 @@ internal class HeadlessDisconnectTest {
     }
 
     @Test
+    fun anEngineThatIsUpAlreadyOpensNoRequest() {
+        val disconnect = HeadlessDisconnect()
+        val first = disconnect.begin()!!
+        val adopted = disconnect.adopt()
+        disconnect.done(adopted)
+        assertNull(disconnect.begin())
+        disconnect.done(first)
+        disconnect.adopt()
+        assertNotNull(disconnect.begin())
+    }
+
+    @Test
     fun aSecondDisconnectStartsOnceTheFirstHasFinished() {
         val disconnect = HeadlessDisconnect()
         assertNotNull(disconnect.begin())

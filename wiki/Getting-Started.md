@@ -392,7 +392,11 @@ disconnect after it. A start asked after the cancel runs its handler as usual.
 
 The app can be opened while the handler's isolate is still at work. From then on
 the core's events go to the UI's isolate, and back to the handler's when the
-UI's engine is destroyed.
+UI's engine is destroyed. The handler's isolate still gets `connected` for the
+start it made. When that start ends any other way, or the UI connects a session
+of its own, the handler's engine is destroyed, and code that waits for the
+status does not run on. A disconnect handler that runs in that isolate is
+waited for first.
 
 `start` is `alwaysOn`, `restart`, `boot`, `update` or `quickAction`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and
