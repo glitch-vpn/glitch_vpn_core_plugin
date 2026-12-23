@@ -1440,7 +1440,13 @@ class GlitchVpnCore {
         final tracked = _activeTunnel == active;
         if (_activeTunnel == null) _proxySession = false;
         _activeTunnel = active;
-        VpnStatusChannel.instance.emit(VpnStatus.connected);
+        // An engine that is starting or stopping counts as running too. How
+        // that ends is the core's to report.
+        final status = VpnStatusChannel.instance.value.status;
+        if (status != VpnStatus.connecting &&
+            status != VpnStatus.disconnecting) {
+          VpnStatusChannel.instance.emit(VpnStatus.connected);
+        }
         // Android's replay starts them, and the call can wait there for the
         // stats loop on the main thread.
         if (!tracked && !_isAndroid) {

@@ -128,6 +128,22 @@ void main() {
     expect(seen, [VpnStatus.connected, VpnStatus.connecting]);
   });
 
+  test('a read during a disconnect does not take it back', () async {
+    engine = 'xray';
+    await GlitchVpnCore.initialize();
+    await GlitchVpnCore.instance.disconnect();
+    await GlitchVpnCore.initialize();
+    expect(status.value.status, VpnStatus.disconnecting);
+  });
+
+  test('a read during a start does not say that it is up', () async {
+    engine = 'xray';
+    await GlitchVpnCore.initialize();
+    await event(500);
+    await GlitchVpnCore.initialize();
+    expect(status.value.status, VpnStatus.connecting);
+  });
+
   test('connect and disconnect do not take the events', () async {
     await GlitchVpnCore.initialize();
     await connect();
