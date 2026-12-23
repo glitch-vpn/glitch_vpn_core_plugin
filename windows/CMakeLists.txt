@@ -39,6 +39,11 @@ add_library(${PLUGIN_NAME} SHARED
 # full control over build settings.
 apply_standard_settings(${PLUGIN_NAME})
 
+# C++/WinRT (hotspot.cpp) takes its coroutines from C++20's <coroutine>. In
+# C++17 it falls back to <experimental/coroutine>, which the compiler of Visual
+# Studio 2026 refuses.
+target_compile_features(${PLUGIN_NAME} PRIVATE cxx_std_20)
+
 # Symbols are hidden by default to reduce the chance of accidental conflicts
 # between plugins. This should not be removed; any symbols that should be
 # exported should be explicitly exported with the FLUTTER_PLUGIN_EXPORT macro.
@@ -147,6 +152,7 @@ add_executable(${TEST_RUNNER}
   ${PLUGIN_SOURCES}
 )
 apply_standard_settings(${TEST_RUNNER})
+target_compile_features(${TEST_RUNNER} PRIVATE cxx_std_20)
 target_include_directories(${TEST_RUNNER} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_link_libraries(${TEST_RUNNER} PRIVATE flutter_wrapper_plugin)
 target_link_libraries(${TEST_RUNNER} PRIVATE gtest_main gmock)
