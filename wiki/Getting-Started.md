@@ -388,6 +388,9 @@ leaves the foreground at once, and a `connect()` the handler makes later throws
 `SYSTEM_START_CANCELLED`, which is not a failure and leaves the status as it
 was. The registered disconnect handler still runs, and the plugin does not
 disconnect after it. A start asked after the cancel runs its handler as usual.
+A handler that stores a choice before it connects, for example that a session is
+wanted, asks `systemStartStands()` just before it writes: false means that the
+start was cancelled, and that it should return.
 When Android gives the VPN to another app while the handler is still preparing,
 `connect()` throws `SYSTEM_START_CANCELLED` from that moment. The service stops and
 the disconnect handler runs once the source is known, within two seconds.

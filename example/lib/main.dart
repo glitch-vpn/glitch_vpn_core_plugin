@@ -140,6 +140,10 @@ Future<void> exampleSystemStart(VpnSystemStart start) async {
   final proxyPort = prefs.getInt(_lastProxyPortKey);
   if (start == VpnSystemStart.alwaysOn && proxyPort != null) return;
   _configureCore();
+  if (!await GlitchVpnCore.systemStartStands()) {
+    debugPrint('system start: cancelled');
+    return;
+  }
   await GlitchVpnCore.instance.connect(
     engine: VpnEngine.xray,
     config: _sampleVlessReality,
