@@ -66,6 +66,7 @@ void main() {
           return engineResult;
         };
     messenger.setMockMethodCallHandler(_channel, (call) async {
+      if (call.method == 'engineHomeDir') return null;
       calls.add(call.method);
       if (call.method == 'startProxySession') {
         expect(call.arguments, {'notification': _texts.toMap()});

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:developer' as developer;
 import 'package:ffi/ffi.dart' as pkg;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'src/bindings_generated.dart';
 import 'src/core_status_port.dart';
@@ -408,10 +409,16 @@ class GlitchVpnCoreFfi {
     }
   }
 
-  void setEnvVar(String key, String value) {
+  /// Stands in for the core's environment, which every isolate shares.
+  @visibleForTesting
+  static void Function(String key, String value)? debugSetEnvVar;
+
+  static void setEnvVar(String key, String value) {
+    if (debugSetEnvVar case final write?) return write(key, value);
+    final bindings = GlitchCoreBindings(_openLib());
     final keyPtr = key.toNativeUtf8();
     final valuePtr = value.toNativeUtf8();
-    _bindings.SetEnvVar(keyPtr.cast(), valuePtr.cast());
+    bindings.SetEnvVar(keyPtr.cast(), valuePtr.cast());
     pkg.malloc.free(keyPtr);
     pkg.malloc.free(valuePtr);
   }
