@@ -968,7 +968,8 @@ class GlitchVpnCore {
   /// engine running declines the start, and the service stops. [handler] must
   /// be a top-level or static function marked `@pragma('vm:entry-point')`.
   /// Null unregisters. Registration persists across launches; with none, a
-  /// system start stops at once. Boot, update, restart and a quick action may
+  /// system start stops at once. A quick action over a session that is being
+  /// disconnected waits for its end. Boot, update, restart and a quick action may
   /// connect a tunnel or a proxy. For [VpnSystemStart.alwaysOn], connect a tunnel or return to
   /// decline if the app's chosen mode is proxy.
   static Future<void> registerSystemStartHandler(

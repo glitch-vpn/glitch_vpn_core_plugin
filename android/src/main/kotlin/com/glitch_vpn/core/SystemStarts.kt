@@ -39,9 +39,13 @@ internal object SystemStarts {
         else -> REASON_ALWAYS_ON
     }
 
-    /** Boot and package-replace arrive as a foreground start from a receiver. */
-    fun fromReceiver(reason: String): Boolean =
-        reason == REASON_BOOT || reason == REASON_UPDATE
+    /**
+     * The receivers and the app's native code use `startForegroundService`.
+     * Android 8 to 11 end the process if such a start is not answered with
+     * `startForeground`, also when the service is in the foreground already.
+     */
+    fun owesForeground(reason: String): Boolean =
+        reason == REASON_BOOT || reason == REASON_UPDATE || reason == REASON_QUICK_ACTION
 
     fun componentSetting(on: Boolean): ComponentSetting =
         if (on) ComponentSetting.Enabled else ComponentSetting.Disabled

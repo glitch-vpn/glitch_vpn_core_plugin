@@ -14,6 +14,9 @@ internal const val SYSTEM_START_CANCELLED = "SYSTEM_START_CANCELLED"
  * answers a reason raised after that read does not stop: the caller runs
  * the handler again and the next read returns the raised reason. After
  * [connectBegan], a decline leaves that connect running.
+ *
+ * A quick action that arrives while a held session is being disconnected
+ * waits for its end ([sessionEnded]).
  */
 internal class SystemStartSession {
     companion object {
@@ -26,9 +29,15 @@ internal class SystemStartSession {
     private var generation = 0
     private var readGeneration = 0
     private var connecting = false
+    private var waiting = false
+    private var revoked = false
 
-    fun onStart(incoming: String, sessionHeld: Boolean): SystemStartArrival = synchronized(lock) {
-        if (sessionHeld) return@synchronized SystemStartArrival.KeepSession
+    fun onStart(incoming: String, sessionHeld: Boolean, stopAsked: Boolean = false): SystemStartArrival = synchronized(lock) {
+        if (sessionHeld) {
+            if (!stopAsked || incoming != SystemStarts.REASON_QUICK_ACTION) return@synchronized SystemStartArrival.KeepSession
+            waiting = true
+            return@synchronized SystemStartArrival.AfterStop
+        }
         val current = active
         if (current == null) {
             active = incoming
@@ -40,6 +49,7 @@ internal class SystemStartSession {
         if (rank(incoming) > rank(current)) {
             active = incoming
             generation += 1
+            revoked = false
             return@synchronized SystemStartArrival.Raised
         }
         SystemStartArrival.Absorbed
@@ -47,7 +57,8 @@ internal class SystemStartSession {
 
     val attempt: Long? get() = synchronized(lock) { activeAttempt }
 
-    fun isCurrent(attempt: Long): Boolean = synchronized(lock) { activeAttempt == attempt }
+    /** Whether [attempt] may connect. */
+    fun isCurrent(attempt: Long): Boolean = synchronized(lock) { activeAttempt == attempt && !revoked }
 
     fun readReason(attempt: Long? = null): String? = synchronized(lock) {
         if (attempt != null && attempt != activeAttempt) return@synchronized null
@@ -58,14 +69,47 @@ internal class SystemStartSession {
     /** Unlike [readReason], says nothing about what the handler has answered. */
     fun reasonOf(attempt: Long): String? = synchronized(lock) { active.takeIf { attempt == activeAttempt } }
 
+    /**
+     * The held session is over, and whether a start waits for that. Only a
+     * session the core has [coreStopped] keeps it. It goes on waiting until
+     * [takeWaiting], so that a revoke in between still drops it.
+     */
+    fun sessionEnded(coreStopped: Boolean): Boolean = synchronized(lock) {
+        clear()
+        waiting = waiting && coreStopped
+        waiting
+    }
+
+    fun takeWaiting(): Boolean = synchronized(lock) { waiting.also { waiting = false } }
+
+    fun dropWaiting() = synchronized(lock) { waiting = false }
+
+    /**
+     * Android took the VPN from this app. A start still preparing may not
+     * connect any more, which would take it back, but stays to be cancelled
+     * once it is known who has the VPN. Always-on is Android's own choice of
+     * this app. A start raised after this is not held back, and another session
+     * ends the one that is.
+     */
+    fun vpnRevoked() = synchronized(lock) {
+        waiting = false
+        revoked = active != null && !connecting && active != SystemStarts.REASON_ALWAYS_ON
+    }
+
     fun cancelPending(sessionHeld: Boolean): Long? = synchronized(lock) {
+        waiting = false
         if (sessionHeld) return@synchronized null
         val cancelled = activeAttempt ?: return@synchronized null
         clear()
         cancelled
     }
 
-    fun connectBegan() = synchronized(lock) { connecting = true }
+    /** The session that opens takes the place of a start that waits, and of one the revoke holds back. */
+    fun connectBegan() = synchronized(lock) {
+        if (revoked) clear()
+        connecting = true
+        waiting = false
+    }
 
     fun connectEnded() = synchronized(lock) { connecting = false }
 
@@ -95,7 +139,10 @@ internal class SystemStartSession {
         SystemStartDecline.Stop
     }
 
-    fun finished() = synchronized(lock) { clear() }
+    fun finished() = synchronized(lock) {
+        clear()
+        waiting = false
+    }
 
     private fun clear() {
         active = null
@@ -103,6 +150,7 @@ internal class SystemStartSession {
         generation = 0
         readGeneration = 0
         connecting = false
+        revoked = false
     }
 
     private fun rank(reason: String): Int = when (reason) {
@@ -112,7 +160,7 @@ internal class SystemStartSession {
     }
 }
 
-internal enum class SystemStartArrival { Begin, Raised, Absorbed, KeepSession }
+internal enum class SystemStartArrival { Begin, Raised, Absorbed, KeepSession, AfterStop }
 
 /** [StopIfIdle] answers a decline of a start already over: it may have woken a service with nothing to do. */
 internal enum class SystemStartDecline { Stop, RunAgain, KeepConnect, StopIfIdle }

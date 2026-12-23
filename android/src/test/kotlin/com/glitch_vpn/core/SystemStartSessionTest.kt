@@ -348,6 +348,31 @@ internal class SystemStartSessionTest {
     }
 
     @Test
+    fun aRevokeHoldsBackOnlyTheStartThatWasPreparing() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_QUICK_ACTION, false)
+        val revoked = checkNotNull(session.attempt)
+        session.vpnRevoked()
+        assertEquals(false, session.isCurrent(revoked))
+        assertEquals(revoked, session.cancelPending(sessionHeld = false))
+
+        session.onStart(SystemStarts.REASON_QUICK_ACTION, false)
+        val next = checkNotNull(session.attempt)
+        assertEquals(true, session.isCurrent(next))
+        session.connectBegan()
+        session.vpnRevoked()
+        assertEquals(true, session.isCurrent(next))
+    }
+
+    @Test
+    fun aRevokeDoesNotHoldBackAlwaysOn() {
+        val session = SystemStartSession()
+        session.onStart(SystemStarts.REASON_ALWAYS_ON, false)
+        session.vpnRevoked()
+        assertEquals(true, session.isCurrent(checkNotNull(session.attempt)))
+    }
+
+    @Test
     fun aHeldSessionIsStoppedByDisconnectNotCancelled() {
         val session = SystemStartSession()
         session.onStart(SystemStarts.REASON_BOOT, false)
