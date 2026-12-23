@@ -388,6 +388,9 @@ leaves the foreground at once, and a `connect()` the handler makes later throws
 `SYSTEM_START_CANCELLED`, which is not a failure and leaves the status as it
 was. The registered disconnect handler still runs, and the plugin does not
 disconnect after it. A start asked after the cancel runs its handler as usual.
+When Android gives the VPN to another app while the handler is still preparing,
+`connect()` throws `SYSTEM_START_CANCELLED` from that moment. The service stops and
+the disconnect handler runs once the source is known, within two seconds.
 
 The app can be opened while the handler's isolate is still at work. From then on
 the core's events go to the UI's isolate, and back to the handler's when the
@@ -410,6 +413,16 @@ process dies: the plugin stores the end when the notification's Disconnect
 reaches its service, when Android says it took the VPN away, and when
 `disconnect()` is called, before that waits for a `connect()` under way. A
 quick action pressed while a restart is preparing makes it a `quickAction`.
+
+A quick action pressed while a session is being disconnected waits for the end
+of that session and then runs the handler. `phase` goes from `Disconnecting` to
+`Connecting`, without `Idle`. Several presses are one start. Another Disconnect,
+from the notification or `disconnect()`, takes it back, and so does another VPN
+taking over. It is dropped too when the core refuses the stop or does not
+finish it in time. An app's disconnect handler that calls `disconnect()` in the UI's isolate
+after the press counts as another Disconnect. Over a session that nobody is
+ending, a quick action does nothing, and any other start does nothing in both
+cases.
 
 `start` is `alwaysOn`, `restart`, `boot`, `update` or `quickAction`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and

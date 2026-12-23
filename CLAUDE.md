@@ -206,6 +206,29 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   `SYSTEM_START_CANCELLED`. The session's phase (`GlitchVpnService.phase`) is
   computed in one place, `sessionPhase`, and each change is broadcast to the
   app's own package.
+- A quick action that arrives while the held session is being disconnected waits
+  in `SystemStartSession` (`waiting`), one however many arrive. It runs when
+  the core says that session is over (`sessionOver`), from
+  `handleActionFinalize`, as any quick action does, and the service stays in the
+  foreground between the two: Android may refuse the way back. Any other end of
+  the session drops it (a refused stop, one past its limit), and so do another
+  Disconnect, `onRevoke`, a session opened meanwhile and the service's end.
+  It waits until the next session has its number (`takeWaiting`): a revoke
+  before that names the old session and ends nothing itself, and one after it
+  names the new. Nothing is stored for it while it waits. No other system start
+  is kept.
+- A revoke that reaches a start still preparing refuses its `connect()` at once
+  (`vpnRevoked`, on the binder thread): `prepare()` would take the VPN back. The
+  start is cancelled when the watch for the other VPN ends. Always-on
+  lifts it, and another session ends the attempt for good.
+- Every start that may come from `startForegroundService` is answered with
+  `startForeground`, whatever becomes of it, or Android 8 to 11 end the process:
+  the receivers' and a quick action's (`owesForeground`), and a refused
+  `ACTION_START` (`answerRefusedStart`).
+- The service stops itself with the number of the last start it was handed
+  (`stopAfterLastStart`), never with a bare `stopSelf()`: that one destroys a
+  start Android has queued meanwhile. So every action that finds nothing to do
+  has to stop an idle service.
 - `connect(replace: true)` is the one way from a running session to another.
   With `sessionSwapId` and an unchanged interface, `EngineStart` receives
   `swap=1`, a unique `swapId` and no new descriptor. The core closes the

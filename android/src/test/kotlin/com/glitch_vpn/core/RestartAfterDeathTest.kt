@@ -134,7 +134,7 @@ internal class RestartAfterDeathTest {
     fun aRestartWithNoSessionStoredShowsNothing() {
         assertFalse(comesBack())
         Mockito.verify(rig.service, Mockito.never()).startForeground(Mockito.anyInt(), Mockito.any())
-        Mockito.verify(rig.service).stopSelf()
+        Mockito.verify(rig.service).stopSelf(rig.lastStartId)
     }
 
     @Test
@@ -273,7 +273,7 @@ internal class RestartAfterDeathTest {
         assertNull(rig.retry(GlitchVpnService.ACTION_START))
         // Android ends a process whose foreground start never got there.
         Mockito.verify(rig.service).startForeground(Mockito.anyInt(), Mockito.any())
-        Mockito.verify(rig.service).stopSelf()
+        Mockito.verify(rig.service).stopSelf(rig.lastStartId)
         assertFalse(GlitchVpnService.inForeground)
     }
 

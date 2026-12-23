@@ -15,25 +15,30 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.VpnService
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.ResultReceiver
 import androidx.core.app.NotificationCompat
+import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.engine.dart.DartExecutor
+import io.flutter.embedding.engine.loader.FlutterLoader
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
+import java.lang.reflect.Field
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
 import org.mockito.MockSettings
 import org.mockito.MockedConstruction
+import org.mockito.MockedStatic
 import org.mockito.Mockito
 import org.mockito.Mockito.any
 import org.mockito.Mockito.mock
@@ -66,6 +71,9 @@ internal class ServiceRig : AutoCloseable {
     /** What the service is bound to itself with. */
     var ownBindings = mutableListOf<ServiceConnection>()
     var storageWrites = true
+
+    /** Runs while a commit is still being written. */
+    var duringCommit: () -> Unit = {}
     var unbinds = true
     private val kept = mutableMapOf<String, String?>()
     // A handler is stored for each kind.
@@ -75,6 +83,11 @@ internal class ServiceRig : AutoCloseable {
     val established = mutableListOf<ParcelFileDescriptor>()
     private val vpnService = Mockito.mockStatic(VpnService::class.java)
     private val pendingIntents = Mockito.mockStatic(PendingIntent::class.java) { mock(PendingIntent::class.java) }
+
+    /** Android numbers the commands it hands to the service. */
+    var lastStartId = 0
+        private set
+    private var flutter: MockedStatic<FlutterInjector>? = null
     lateinit var service: GlitchVpnService
         private set
 
@@ -161,7 +174,7 @@ internal class ServiceRig : AutoCloseable {
             when (call.method.name) {
                 "putString" -> { changes += { kept[call.getArgument(0)] = call.getArgument(1) }; call.mock }
                 "apply" -> null
-                "commit" -> { changes.forEach { it() }; storageWrites }
+                "commit" -> { duringCommit(); changes.forEach { it() }; storageWrites }
                 else -> call.mock
             }
         }
@@ -211,7 +224,7 @@ internal class ServiceRig : AutoCloseable {
 
     private val context = mock(Context::class.java) { call ->
         when (call.method.name) {
-            "startService", "startForegroundService" -> { beforeStart(); service.onStartCommand(call.getArgument(0), 0, 0); null }
+            "startService", "startForegroundService" -> { beforeStart(); service.onStartCommand(call.getArgument(0), 0, ++lastStartId); null }
             "getPackageName" -> "app.example"
             "getSharedPreferences" -> stored
             "getSystemService" -> if (call.getArgument<Any>(0) == Context.CONNECTIVITY_SERVICE) connectivity() else null
@@ -234,25 +247,40 @@ internal class ServiceRig : AutoCloseable {
     }
 
     /** What Android does with the service if its process dies now. */
-    fun act(action: String): Int = service.onStartCommand(Intent().apply { this.action = action }, 0, 0)
+    fun act(action: String): Int = service.onStartCommand(Intent().apply { this.action = action }, 0, ++lastStartId)
 
     fun actNaming(action: String, attempt: Long): Int = service.onStartCommand(Intent().apply {
         this.action = action
         putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, attempt)
-    }, 0, 0)
+    }, 0, ++lastStartId)
 
     /** Android starts the service again after its process died; the attempt, null if it stops at once. */
     fun restart(): Long? {
         startEngine("restart")
-        service.onStartCommand(null, 0, 0)
+        service.onStartCommand(null, 0, ++lastStartId)
         return attempt()
     }
 
     /** Android hands out again a start the process died in. */
     fun retry(action: String): Long? {
         startEngine("restart")
-        service.onStartCommand(Intent().apply { this.action = action }, Service.START_FLAG_RETRY, 0)
+        service.onStartCommand(Intent().apply { this.action = action }, Service.START_FLAG_RETRY, ++lastStartId)
         return attempt()
+    }
+
+    /** Android's version, 0 until it is told. */
+    fun runOn(sdk: Int) = setSdk(sdk)
+
+    /** From here on the service can make engines of its own, as with no app running. The last is in [engines]. */
+    fun makeHeadlessEngines() {
+        val loader = mock(FlutterLoader::class.java) { if (it.method.name == "findAppBundlePath") "bundle" else null }
+        val injector = mock(FlutterInjector::class.java) { if (it.method.name == "flutterLoader") loader else null }
+        flutter = Mockito.mockStatic(FlutterInjector::class.java) { injector }
+        constructions += Mockito.mockConstruction(FlutterEngine::class.java) { made, _ ->
+            val headless = Engine("headless")
+            Mockito.`when`(made.dartExecutor).thenReturn(headless.executor)
+            Mockito.`when`(made.destroy()).thenAnswer { headless.destroy() }
+        }
     }
 
     /** The engine a [systemStart] finds up, so that it makes none of its own. */
@@ -270,7 +298,7 @@ internal class ServiceRig : AutoCloseable {
             action = GlitchVpnService.ACTION_START
             putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, attempt)
             putExtra(GlitchVpnService.EXTRA_RESULT_RECEIVER, receiver)
-        }, 0, 0)
+        }, 0, ++lastStartId)
         return refusal
     }
 
@@ -376,6 +404,8 @@ internal class ServiceRig : AutoCloseable {
         constructions.forEach { it.close() }
         vpnService.close()
         pendingIntents.close()
+        flutter?.close()
+        setSdk(0)
         posted.clear()
         delayed.clear()
     }
@@ -392,6 +422,17 @@ internal class ServiceRig : AutoCloseable {
             "title", "channel", "connecting", "connected", "disconnecting", "disconnectAction",
             "bytes", "kilobytes", "megabytes", "gigabytes", "terabytes",
         ).associateWith { it }
+
+        // Reflection may not write a static final field, and Unsafe is not on
+        // Android's compile classpath.
+        private fun setSdk(sdk: Int) {
+            val type = Class.forName("sun.misc.Unsafe")
+            val unsafe = type.getDeclaredField("theUnsafe").apply { isAccessible = true }.get(null)
+            val field = Build.VERSION::class.java.getField("SDK_INT")
+            val base = type.getMethod("staticFieldBase", Field::class.java).invoke(unsafe, field)
+            val offset = type.getMethod("staticFieldOffset", Field::class.java).invoke(unsafe, field)
+            type.getMethod("putInt", Any::class.java, Long::class.java, Int::class.java).invoke(unsafe, base, offset, sdk)
+        }
 
         private val engineField = GlitchVpnService::class.java.getDeclaredField("systemStartEngine").apply { isAccessible = true }
 

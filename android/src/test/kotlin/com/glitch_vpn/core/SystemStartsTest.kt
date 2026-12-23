@@ -21,8 +21,8 @@ internal class SystemStartsTest {
                 intentPresent = true,
             ),
         )
-        assertTrue(SystemStarts.fromReceiver(SystemStarts.REASON_BOOT))
-        assertTrue(SystemStarts.fromReceiver(SystemStarts.REASON_UPDATE))
+        assertTrue(SystemStarts.owesForeground(SystemStarts.REASON_BOOT))
+        assertTrue(SystemStarts.owesForeground(SystemStarts.REASON_UPDATE))
     }
 
     @Test
@@ -31,7 +31,7 @@ internal class SystemStartsTest {
         val quick = GlitchVpnService.ACTION_QUICK_START
         assertEquals(SystemStarts.REASON_QUICK_ACTION, SystemStarts.systemStartReason(quick, intentPresent = true))
         assertEquals(SystemStarts.REASON_RESTART, SystemStarts.systemStartReason(null, intentPresent = false))
-        assertFalse(SystemStarts.fromReceiver(SystemStarts.REASON_QUICK_ACTION))
+        assertTrue(SystemStarts.owesForeground(SystemStarts.REASON_QUICK_ACTION))
     }
 
     @Test
@@ -55,9 +55,9 @@ internal class SystemStartsTest {
             SystemStarts.REASON_ALWAYS_ON,
             SystemStarts.systemStartReason("com.example.UNKNOWN", intentPresent = true),
         )
-        assertFalse(SystemStarts.fromReceiver(SystemStarts.REASON_RESTART))
-        assertFalse(SystemStarts.fromReceiver(SystemStarts.REASON_ALWAYS_ON))
-        assertFalse(SystemStarts.fromReceiver("nope"))
+        assertFalse(SystemStarts.owesForeground(SystemStarts.REASON_RESTART))
+        assertFalse(SystemStarts.owesForeground(SystemStarts.REASON_ALWAYS_ON))
+        assertFalse(SystemStarts.owesForeground("nope"))
     }
 
     @Test
