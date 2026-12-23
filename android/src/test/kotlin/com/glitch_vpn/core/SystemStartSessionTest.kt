@@ -85,18 +85,34 @@ internal class SystemStartSessionTest {
     }
 
     @Test
-    fun restartOutranksBootAndUpdate() {
-        for (low in listOf(SystemStarts.REASON_BOOT, SystemStarts.REASON_UPDATE)) {
+    fun aRestartNeverTakesTheReasonOfAnotherStart() {
+        val others = listOf(
+            SystemStarts.REASON_BOOT,
+            SystemStarts.REASON_UPDATE,
+            SystemStarts.REASON_QUICK_ACTION,
+            SystemStarts.REASON_ALWAYS_ON,
+        )
+        for (other in others) {
             val session = SystemStartSession()
-            assertEquals(SystemStartArrival.Begin, session.onStart(low, sessionHeld = false), low)
-            assertEquals(low, session.readReason(), low)
+            session.onStart(other, sessionHeld = false)
             assertEquals(
-                SystemStartArrival.Raised,
+                SystemStartArrival.Absorbed,
                 session.onStart(SystemStarts.REASON_RESTART, sessionHeld = false),
-                low,
+                other,
             )
-            assertEquals(SystemStartDecline.RunAgain, session.onDecline(sessionHeld = false), low)
-            assertEquals(SystemStarts.REASON_RESTART, session.readReason(), low)
+            assertEquals(other, session.readReason())
+        }
+    }
+
+    @Test
+    fun aQuickActionAndAlwaysOnTakeTheReasonOfARestart() {
+        for (higher in listOf(SystemStarts.REASON_QUICK_ACTION, SystemStarts.REASON_ALWAYS_ON)) {
+            val session = SystemStartSession()
+            session.onStart(SystemStarts.REASON_RESTART, sessionHeld = false)
+            session.readReason()
+            assertEquals(SystemStartArrival.Raised, session.onStart(higher, sessionHeld = false), higher)
+            assertEquals(SystemStartDecline.RunAgain, session.onDecline(sessionHeld = false), higher)
+            assertEquals(higher, session.readReason())
         }
     }
 
@@ -123,28 +139,6 @@ internal class SystemStartSessionTest {
             updateFirst.onStart(SystemStarts.REASON_BOOT, sessionHeld = false),
         )
         assertEquals(SystemStarts.REASON_UPDATE, updateFirst.readReason())
-
-        val alwaysFirst = SystemStartSession()
-        assertEquals(
-            SystemStartArrival.Begin,
-            alwaysFirst.onStart(SystemStarts.REASON_ALWAYS_ON, sessionHeld = false),
-        )
-        assertEquals(
-            SystemStartArrival.Absorbed,
-            alwaysFirst.onStart(SystemStarts.REASON_RESTART, sessionHeld = false),
-        )
-        assertEquals(SystemStarts.REASON_ALWAYS_ON, alwaysFirst.readReason())
-
-        val restartFirst = SystemStartSession()
-        assertEquals(
-            SystemStartArrival.Begin,
-            restartFirst.onStart(SystemStarts.REASON_RESTART, sessionHeld = false),
-        )
-        assertEquals(
-            SystemStartArrival.Absorbed,
-            restartFirst.onStart(SystemStarts.REASON_ALWAYS_ON, sessionHeld = false),
-        )
-        assertEquals(SystemStarts.REASON_RESTART, restartFirst.readReason())
     }
 
     @Test

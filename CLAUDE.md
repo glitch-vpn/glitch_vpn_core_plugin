@@ -172,24 +172,32 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   it records the interface for reuse. In-app HTTP stays outside the tunnel, so
   external-IP resolution happens core-side.
 - Android starts the VpnService by itself (always-on, a sticky restart after
-  a proxy session's process died). That start never establishes a TUN: the
+  a session's process died). That start never establishes a TUN: the
   app's system-start handler (`registerSystemStartHandler`) connects in a
   headless isolate, or the service stops. A TUN with no engine behind it is a
   black hole, worse under lockdown.
-- A process that dies with a tunnel up is usually not restarted, always-on
-  included. Its TUN closes first, Android's VPN code unbinds the service before
-  the death is handled, and the service stays without a process, its
-  foreground notification up and not cancellable by the app.
-  `LeftoverServiceCheck`, a provider, stops it at the start of the app's next
-  process.
-- Whether a sticky restart may connect is one stored value, `session` in
-  `PluginPrefs`, written with `commit()`. Every start stores `wanted`. The first
-  sign of an end by hand removes it, before any wait: `onRevoke` on its binder
-  thread, `ACTION_DISCONNECT`, and `disconnectAsked`, which Dart's
-  `disconnect()` sends before it takes the transition lock. A start that such a
-  disconnect waits for stores nothing wanted. A restart that does not find it
-  stops with no notification. `START_NOT_STICKY` on the way out only spares
-  Android the restart.
+- A dying process closes its TUN first, and Android's VPN code unbinds the
+  service before the death is handled. If that was the last binding with its
+  intent, the service stays without a process: not restarted, its foreground
+  notification up and not cancellable by the app. So while a tunnel is held the
+  service is bound to itself with an equal intent (`bindToItself`), and Android
+  restarts it after a second. A maker's Android that restarts nothing still
+  takes the notification away. `LeftoverServiceCheck`, a provider, stops a
+  service left all the same, at the start of the app's next process.
+- Whether that restart may connect is one stored value, `session` in
+  `PluginPrefs`, written with `commit()`. Every start but the restart's own
+  stores `wanted`. The first sign of an end by hand removes it, before any
+  wait: `onRevoke` on its binder thread, `ACTION_DISCONNECT`, and
+  `disconnectAsked`, which Dart's `disconnect()` sends before it takes the
+  transition lock. A start that such a disconnect waits for stores nothing
+  wanted. A restart turns `wanted` into `restarted`, and 60 s connected turn it
+  back; a restart that finds anything but `wanted` stops with no notification.
+  So a process that dies at every start is restarted once. `START_NOT_STICKY`
+  on the way out only spares Android the restart.
+- A `restart` never calls `VpnService.prepare`, which would take the VPN from
+  the app that has it. With a VPN network up `prepareTunnel` refuses with
+  `ANOTHER_VPN_ACTIVE`; one that shows no network yet makes `establish()`
+  answer null, `TUN_ERROR`, and so does a withdrawn consent.
 - An `ACTION_START` handed out again (`START_FLAG_RETRY`) has lost whoever would
   get its tunnel, and goes the way of a restart.
 - A system start has an attempt id the service hands to its handler. A

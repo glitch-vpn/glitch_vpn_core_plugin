@@ -17,6 +17,7 @@ internal object PluginPrefs {
     private const val KEY_SESSION = "session"
     // Nothing is stored for a session that was ended by hand.
     private const val SESSION_WANTED = "wanted"
+    private const val SESSION_RESTARTED = "restarted"
     private const val KEY_TEXTS_PREFIX = "notification."
 
     private fun prefs(ctx: Context): SharedPreferences =
@@ -58,13 +59,27 @@ internal object PluginPrefs {
         storeSession(ctx, null)
     }
 
-    /** Whether a restart after the process died may connect. */
-    fun isSessionWanted(ctx: Context): Boolean = prefs(ctx).getString(KEY_SESSION, null) == SESSION_WANTED
+    /**
+     * Whether a restart after the process died may connect. One may: the next
+     * has to wait for [keepRestartedSession]. False too when that could not be
+     * written, or a process that dies at every start would be restarted
+     * without end.
+     */
+    @Synchronized
+    fun takeRestart(ctx: Context): Boolean =
+        prefs(ctx).getString(KEY_SESSION, null) == SESSION_WANTED && storeSession(ctx, SESSION_RESTARTED)
+
+    /** The restarted session has lasted. One ended by hand meanwhile stays unwanted. */
+    @Synchronized
+    fun keepRestartedSession(ctx: Context) {
+        if (prefs(ctx).getString(KEY_SESSION, null) == SESSION_RESTARTED) storeSession(ctx, SESSION_WANTED)
+    }
 
     // Not apply(): the process can die right after.
-    private fun storeSession(ctx: Context, value: String?) {
+    private fun storeSession(ctx: Context, value: String?): Boolean {
         val stored = prefs(ctx).edit().putString(KEY_SESSION, value).commit()
         if (!stored) Log.w(TAG, "Could not store the session as $value")
+        return stored
     }
 
     fun notificationTexts(ctx: Context): NotificationTexts? {

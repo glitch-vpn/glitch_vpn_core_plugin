@@ -19,7 +19,9 @@ import android.util.Log
  *
  * A dying process closes its tunnel first. Android's VPN code then unbinds the
  * service, which detaches it from the process before the death is handled: the
- * service is neither restarted nor removed and stays in the foreground.
+ * service is neither restarted nor removed and stays in the foreground. The
+ * service's own binding prevents that while it holds a tunnel; this is for a
+ * death it does not cover, the moment before that binding among them.
  *
  * A service Android will restart has no notification, since scheduling the
  * restart cancels it. One that is coming up over a leftover is listed with its

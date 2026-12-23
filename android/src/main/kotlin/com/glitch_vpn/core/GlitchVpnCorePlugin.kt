@@ -730,9 +730,17 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
             return
         }
 
-        // A running tunnel's switch does not ask Android for the VPN again. If
-        // it is no longer this app's, establish() answers null.
-        val prepare = if (GlitchVpnService.replacingTunnel) null else VpnService.prepare(ctx)
+        // prepare() takes the VPN from the app that has it. A running tunnel's
+        // switch has no need of it, and nobody asked for it when Android
+        // restarts the service. If the VPN is no longer this app's,
+        // establish() answers null.
+        val switching = GlitchVpnService.replacingTunnel
+        val restart = tunnel.systemStartAttempt?.let(GlitchVpnService::isRestart) == true
+        if (restart && !switching && isAnyVpnUp(ctx)) {
+            result?.error("ANOTHER_VPN_ACTIVE", "Another app's VPN is up", null)
+            return
+        }
+        val prepare = if (restart || switching) null else VpnService.prepare(ctx)
         if (prepare != null) {
             val host = consentHost
             val act = host?.attachedActivity ?: run {
@@ -753,6 +761,15 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         }
 
         launchService(tunnel, result)
+    }
+
+    // Every network, not the default one: a VPN that excludes this app is never its default.
+    @Suppress("DEPRECATION")
+    private fun isAnyVpnUp(ctx: Context): Boolean {
+        val cm = ctx.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return false
+        return cm.allNetworks.any {
+            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        }
     }
 
     private fun launchService(tunnel: TunnelRequest, result: Result?) {

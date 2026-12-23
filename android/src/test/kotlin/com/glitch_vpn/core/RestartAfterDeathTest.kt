@@ -1,6 +1,8 @@
 package com.glitch_vpn.core
 
 import android.app.Service
+import android.content.Intent
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -9,6 +11,7 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import org.mockito.ArgumentCaptor
 import org.mockito.Mockito
 
 /** A process that dies with a session up, and the restart Android makes of it. */
@@ -28,6 +31,85 @@ internal class RestartAfterDeathTest {
         val attempt = rig.restart()
         assertEquals(attempt != null, GlitchVpnService.inForeground)
         return attempt != null
+    }
+
+    private fun restarted(): Pair<ServiceRig.Engine, Long> {
+        connected()
+        rig.die()
+        val attempt = assertNotNull(rig.restart())
+        return rig.engines.last() to attempt
+    }
+
+    @Test
+    fun aTunnelBindsTheServiceToItselfWithTheSystemsIntentUntilItEnds() {
+        val shown = shown()
+        assertEquals(0, rig.ownBindings.size)
+        shown.openTunnel()
+        assertEquals(1, rig.ownBindings.size)
+        val intent = ArgumentCaptor.forClass(Intent::class.java)
+        Mockito.verify(rig.service).bindService(intent.capture(), Mockito.any(), Mockito.eq(0))
+        assertEquals("android.net.VpnService", intent.value.action)
+        Mockito.verify(intent.value).setClass(rig.service, GlitchVpnService::class.java)
+        shown.openTunnel()
+        assertEquals(1, rig.ownBindings.size)
+        shown.stopTunnel()
+        assertEquals(0, rig.ownBindings.size)
+    }
+
+    @Test
+    fun theBindingGoesWithTheSessionWhoeverEndsIt() {
+        connected()
+        GlitchVpnService.sessionOver(checkNotNull(GlitchVpnService.currentSession))
+        rig.runPosted()
+        assertEquals(0, rig.ownBindings.size)
+
+        val start = rig.startEngine("start").apply { openTunnel(rig.systemStart()) }
+        rig.act(GlitchVpnService.ACTION_DISCONNECT)
+        assertEquals(1, rig.ownBindings.size)
+        start.stopTunnel()
+        assertEquals(0, rig.ownBindings.size)
+    }
+
+    @Test
+    fun aTunnelThatFailsToOpenOverAnotherLeavesNoBinding() {
+        val shown = connected()
+        rig.establishes = false
+        shown.openTunnel(addresses = listOf("10.0.0.1/32"))
+        assertEquals(0, rig.ownBindings.size)
+    }
+
+    @Test
+    fun aServiceDestroyedWithItsTunnelUpLetsItsBindingGo() {
+        connected()
+        rig.close()
+        assertEquals(0, rig.ownBindings.size)
+    }
+
+    @Test
+    fun aProxyNeedsNoBinding() {
+        shown().openProxy()
+        assertEquals(0, rig.ownBindings.size)
+    }
+
+    @Test
+    fun aProxyThatTookATunnelsPlaceLetsItsBindingGo() {
+        val shown = connected()
+        shown.phase("replacing")
+        shown.openProxy()
+        assertEquals(1, rig.ownBindings.size)
+        shown.phase("connected")
+        assertEquals(0, rig.ownBindings.size)
+        assertEquals(SessionKind.Proxy, GlitchVpnService.sessionKind)
+    }
+
+    @Test
+    fun aRefusedUnbindDoesNotStopTheEnd() {
+        val shown = connected()
+        rig.unbinds = false
+        shown.stopTunnel()
+        assertNull(GlitchVpnService.sessionKind)
+        assertFalse(GlitchVpnService.inForeground)
+        Mockito.verify(rig.established.single()).close()
     }
 
     @Test
@@ -177,7 +259,7 @@ internal class RestartAfterDeathTest {
             connected()
             rig.established.clear()
             rig.die()
-            assertNotNull(rig.retry(action))
+            assertTrue(GlitchVpnService.isRestart(assertNotNull(rig.retry(action))))
             assertNull(GlitchVpnService.sessionKind)
             assertEquals(0, rig.established.size)
             rig.die()
@@ -193,5 +275,183 @@ internal class RestartAfterDeathTest {
         Mockito.verify(rig.service).startForeground(Mockito.anyInt(), Mockito.any())
         Mockito.verify(rig.service).stopSelf()
         assertFalse(GlitchVpnService.inForeground)
+    }
+
+    @Test
+    fun aQuickActionHandedOutAgainIsStillThePersons() {
+        val attempt = assertNotNull(rig.retry(GlitchVpnService.ACTION_QUICK_START))
+        assertFalse(GlitchVpnService.isRestart(attempt))
+    }
+
+    @Test
+    fun aRestartLeavesTheVpnToTheAppThatHasIt() {
+        val (start, attempt) = restarted()
+        val asked = rig.consentsRead
+        rig.networks = listOf(NetworkCapabilities.TRANSPORT_WIFI, NetworkCapabilities.TRANSPORT_VPN)
+        assertEquals("ANOTHER_VPN_ACTIVE: Another app's VPN is up", start.openTunnel(attempt))
+        rig.networks = listOf(NetworkCapabilities.TRANSPORT_WIFI)
+        start.openTunnel(attempt)
+        assertNotNull(start.session)
+        assertEquals(asked, rig.consentsRead)
+    }
+
+    @Test
+    fun aRestartEndsWhereTheVpnIsNoLongerThisApps() {
+        val (start, attempt) = restarted()
+        val asked = rig.consentsRead
+        rig.establishes = false
+        assertEquals("TUN_ERROR: establish() returned null", start.openTunnel(attempt))
+        assertEquals(asked, rig.consentsRead)
+        assertFalse(GlitchVpnService.inForeground)
+    }
+
+    @Test
+    fun aSwitchOfTheRestartedTunnelGoesByTheTunnelItHolds() {
+        val (start, attempt) = restarted()
+        start.openTunnel(attempt)
+        rig.networks = listOf(NetworkCapabilities.TRANSPORT_VPN)
+        start.phase("replacing")
+        val switched = start.openTunnel(attempt)
+        assertTrue(switched is Map<*, *>)
+    }
+
+    @Test
+    fun aStartSomebodyAskedForTakesTheVpn() {
+        rig.networks = listOf(NetworkCapabilities.TRANSPORT_VPN)
+        val start = rig.startEngine("start")
+        start.openTunnel(rig.systemStart())
+        assertNotNull(start.session)
+        assertNotNull(shown().apply { openTunnel() }.session)
+        assertEquals(2, rig.consentsRead)
+    }
+
+    @Test
+    fun aPressOnTheTileDuringARestartIsThePersonsStart() {
+        val (start, attempt) = restarted()
+        rig.act(GlitchVpnService.ACTION_QUICK_START)
+        assertEquals(attempt, rig.attempt())
+        rig.networks = listOf(NetworkCapabilities.TRANSPORT_VPN)
+        start.openTunnel(attempt)
+        assertNotNull(start.session)
+        assertTrue(comesBack())
+    }
+
+    @Test
+    fun aRestartDuringAPressOnTheTileLeavesItThePersons() {
+        rig.startEngine("start")
+        val attempt = rig.systemStart()
+        rig.service.onStartCommand(null, 0, 0)
+        assertEquals(attempt, rig.attempt())
+        assertFalse(GlitchVpnService.isRestart(attempt))
+    }
+
+    @Test
+    fun theLookForAnotherVpnDoesNotAnswerForTheHandler() {
+        val (start, attempt) = restarted()
+        assertTrue(GlitchVpnService.isRestart(attempt))
+        assertFalse(GlitchVpnService.isRestart(attempt + 1))
+        start.call("systemStart", attempt)
+        rig.act(GlitchVpnService.ACTION_QUICK_START)
+        assertFalse(GlitchVpnService.isRestart(attempt))
+        // The handler has read `restart` only, so its decline answers no press.
+        start.call("declineSystemStart", attempt)
+        assertEquals(attempt, rig.attempt())
+    }
+
+    @Test
+    fun aRestartThatDiesBeforeAMinuteOfSessionIsTheLast() {
+        val (start, attempt) = restarted()
+        start.openTunnel(attempt)
+        start.phase("connected")
+        rig.pass(59_999)
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun aRestartThatLastedAMinuteMayBeFollowedByAnother() {
+        val (start, attempt) = restarted()
+        start.openTunnel(attempt)
+        start.phase("connected")
+        rig.pass(60_000)
+        assertTrue(comesBack())
+    }
+
+    @Test
+    fun aDisconnectInTheMinuteIsNotTakenBackWhenItIsUp() {
+        for (end in listOf<(ServiceRig.Engine) -> Unit>(
+            { it.call("disconnectAsked") },
+            { rig.service.onRevoke() },
+        )) {
+            val (start, attempt) = restarted()
+            start.openTunnel(attempt)
+            start.phase("connected")
+            rig.pass(59_999)
+            end(start)
+            rig.pass(1)
+            assertFalse(comesBack())
+        }
+    }
+
+    @Test
+    fun aSessionBeingReplacedWhenItsMinuteIsUpProvesNothing() {
+        val (start, attempt) = restarted()
+        start.openTunnel(attempt)
+        start.phase("connected")
+        rig.pass(40_000)
+        start.phase("replacing")
+        rig.pass(20_000)
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun theMinuteOfAReplacedSessionProvesNothingForTheNext() {
+        val (start, attempt) = restarted()
+        start.openTunnel(attempt)
+        start.phase("connected")
+        rig.pass(30_000)
+        start.phase("replacing")
+        start.openTunnel(attempt)
+        start.phase("connected")
+        rig.pass(30_000)
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun aSessionThatNeverConnectedProvesNothing() {
+        val (start, attempt) = restarted()
+        start.openTunnel(attempt)
+        rig.pass(60_000)
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun aConnectInTheAppAllowsARestartAgain() {
+        restarted()
+        shown().openTunnel()
+        assertTrue(comesBack())
+    }
+
+    @Test
+    fun aPressOnTheTileAllowsARestartAgain() {
+        restarted()
+        assertFalse(comesBack())
+        rig.startEngine("start").openTunnel(rig.systemStart())
+        assertTrue(comesBack())
+    }
+
+    @Test
+    fun alwaysOnIsStartedWhateverTheRestartBefore() {
+        restarted()
+        rig.die()
+        rig.startEngine("start")
+        rig.act(VpnService.SERVICE_INTERFACE)
+        assertTrue(GlitchVpnService.inForeground)
+    }
+
+    @Test
+    fun aRestartThatCannotBeStoredStops() {
+        connected()
+        rig.storageWrites = false
+        assertFalse(comesBack())
     }
 }
