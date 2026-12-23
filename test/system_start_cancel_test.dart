@@ -24,6 +24,7 @@ const _texts = VpnNotificationTexts(
 );
 
 Object? _connectOutcome;
+bool? _stands;
 final _disconnectSources = <VpnDisconnectSource>[];
 
 @pragma('vm:entry-point')
@@ -39,6 +40,11 @@ Future<void> _connectingHandler(VpnSystemStart start) async {
     _connectOutcome = e.code;
     rethrow;
   }
+}
+
+@pragma('vm:entry-point')
+Future<void> _askingHandler(VpnSystemStart start) async {
+  _stands = await GlitchVpnCore.systemStartStands();
 }
 
 @pragma('vm:entry-point')
@@ -59,6 +65,7 @@ void main() {
   late Map<Object?, Object?>? systemStart;
   late bool attemptIsCurrent;
   late bool cancelsPending;
+  late PlatformException? checkFailure;
   late int disconnects;
 
   setUp(() {
@@ -66,8 +73,10 @@ void main() {
     systemStart = null;
     attemptIsCurrent = true;
     cancelsPending = false;
+    checkFailure = null;
     disconnects = 0;
     _connectOutcome = null;
+    _stands = null;
     _disconnectSources.clear();
     GlitchVpnCore.debugSystemStartInitialize = () async {};
     GlitchVpnCore.debugBackgroundDisconnectInitialize = () async {};
@@ -81,6 +90,7 @@ void main() {
             case 'systemStart':
               return systemStart;
             case 'checkSystemStart':
+              if (checkFailure != null) throw checkFailure!;
               if (!attemptIsCurrent) {
                 throw PlatformException(code: 'SYSTEM_START_CANCELLED');
               }
@@ -153,6 +163,35 @@ void main() {
       );
     },
   );
+
+  test('a handler is told whether its own start still stands', () async {
+    systemStart = {'handle': handleOf(_askingHandler), 'reason': 'boot'};
+
+    await GlitchVpnCore.debugRunSystemStart(7);
+    expect(_stands, isTrue);
+    final asked = calls.singleWhere((c) => c.method == 'checkSystemStart');
+    expect(asked.arguments, 7);
+
+    attemptIsCurrent = false;
+    await GlitchVpnCore.debugRunSystemStart(7);
+    expect(_stands, isFalse);
+  });
+
+  test('outside a system start nothing is asked and it stands', () async {
+    attemptIsCurrent = false;
+
+    expect(await GlitchVpnCore.systemStartStands(), isTrue);
+    expect(calls, isEmpty);
+  });
+
+  test('a question that fails otherwise is no answer', () async {
+    systemStart = {'handle': handleOf(_askingHandler), 'reason': 'boot'};
+    checkFailure = PlatformException(code: 'OTHER');
+
+    await GlitchVpnCore.debugRunSystemStart(7);
+
+    expect(_stands, isNull);
+  });
 
   test('a cancelled start is not declined afterwards', () async {
     systemStart = {'handle': handleOf(_connectingHandler), 'reason': 'boot'};

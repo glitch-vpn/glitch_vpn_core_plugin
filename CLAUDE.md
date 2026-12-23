@@ -205,9 +205,10 @@ wiki/                         # user-facing docs (GitHub wiki page names);
 - A system start has an attempt id the service hands to its handler. A
   Disconnect while the handler is still preparing cancels the attempt: the
   service stops, and the handler's later `connect()` throws
-  `SYSTEM_START_CANCELLED`. The session's phase (`GlitchVpnService.phase`) is
-  computed in one place, `sessionPhase`, and each change is broadcast to the
-  app's own package.
+  `SYSTEM_START_CANCELLED`. A handler that stores something before it connects
+  asks `systemStartStands()` first. The session's phase
+  (`GlitchVpnService.phase`) is computed in one place, `sessionPhase`, and each
+  change is broadcast to the app's own package.
 - A quick action that arrives while the held session is being disconnected waits
   in `SystemStartSession` (`waiting`), one however many arrive. It runs when
   the core says that session is over (`sessionOver`), from

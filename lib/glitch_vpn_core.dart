@@ -1096,6 +1096,24 @@ class GlitchVpnCore {
     }
   }
 
+  /// Whether the Android system start whose handler asks still stands: false
+  /// once a Disconnect or another VPN has cancelled it, or its session is over.
+  /// True outside such a handler and on the other platforms.
+  ///
+  /// A handler asks after it has prepared, before it stores anything that says
+  /// a session is wanted: [connect] refuses a cancelled start with
+  /// `SYSTEM_START_CANCELLED`, but only after that. The answer holds for the
+  /// moment it is given, so store without another wait in between.
+  static Future<bool> systemStartStands() async {
+    try {
+      await _checkSystemStart();
+      return true;
+    } on PlatformException catch (e) {
+      if (e.code != _systemStartCancelled) rethrow;
+      return false;
+    }
+  }
+
   // Runs the handler the app registered; a start it leaves without a running
   // engine is declined, so the service does not stay up on its own.
   static Future<void> _runSystemStart([int? attempt]) async {
