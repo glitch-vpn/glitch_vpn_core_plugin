@@ -145,7 +145,7 @@ enum VpnSystemStart {
   alwaysOn,
 
   /// The process died with a session up and Android restarted the service.
-  /// It does so for a proxy session, and usually not for a tunnel.
+  /// A tunnel is refused with `ANOTHER_VPN_ACTIVE` while a VPN network is up.
   restart,
 
   /// Boot completed, after the first unlock.
@@ -2516,6 +2516,8 @@ class GlitchVpnCore {
   ///   With [replace] it is refused before anything starts.
   /// - `SYSTEM_START_CANCELLED`: Disconnect cancelled the Android system
   ///   start whose handler called `connect()`.
+  /// - `ANOTHER_VPN_ACTIVE`: a VPN network is up, and the handler of a
+  ///   [VpnSystemStart.restart] asked for a tunnel. Other starts take over.
   /// - `XRAY_START_FAILED`, `MIHOMO_START_FAILED`: the
   ///   core refused the start; the status reason is its result code, or
   ///   `service stopped` when the Windows service went away during it.

@@ -303,11 +303,11 @@ notification and support headless Disconnect after the app is swiped away.
 Ask for notification permission with `requestNotificationPermission`. Pass
 the app's title, other texts and traffic units to
 `connect(notification: VpnNotificationTexts(...))`.
-A process that dies with a tunnel up is usually not restarted: Android keeps
-its service, and the notification with it, until the app's process starts again.
-The plugin then stops that service, whether the app or its quick settings tile
-started the process. The notification's own Disconnect takes it down too. A
-service that runs, is starting or waits for Android to restart it is left alone.
+When a process dies with a session up, Android takes the notification away and
+restarts the service about a second later, with the reason `restart` (below). A
+maker's Android can refuse the restart, for example to an app without its
+autostart permission; the notification goes all the same. A service Android left
+behind with no process is stopped when the app's process next starts.
 `updateNotification` changes them or the line under the title mid-session. The
 counter shows this app's network traffic since the session started, including
 proxied and direct engine traffic, protocol overhead and app fetches.
@@ -359,8 +359,7 @@ returns with the session still up, throws, or runs longer than 8 seconds,
 the plugin disconnects itself. Null clears the handle.
 
 Android can also start the service itself. Always-on requests a VPN tunnel,
-and Android restarts a proxy session's service after its process dies. It usually
-does not restart the service of a process that died with a tunnel up. Boot after the
+and Android restarts a session's service after its process dies. Boot after the
 first unlock and package replacement can start it if the app enables
 start-with-system. The plugin passes the reason to the app's registered
 handler so it can reconnect or decline. A quick settings tile or a launcher
@@ -398,10 +397,19 @@ of its own, the handler's engine is destroyed, and code that waits for the
 status does not run on. A disconnect handler that runs in that isolate is
 waited for first.
 
+A `restart` does not take the VPN from another app: with any VPN network up, a
+tunnel's `connect()` throws `ANOTHER_VPN_ACTIVE`. Android does not tell whose
+network it is, so a VPN in a work profile counts too. Where the other VPN shows
+no network yet, or the user has withdrawn the consent, it throws `TUN_ERROR`; no
+consent dialog opens. If the session of a restart was not connected for 60
+seconds and the process dies again, the service stops without running the
+handler, until a session is started any other way.
+
 A session the user ended does not come back, wherever in the disconnect the
 process dies: the plugin stores the end when the notification's Disconnect
 reaches its service, when Android says it took the VPN away, and when
-`disconnect()` is called, before that waits for a `connect()` under way.
+`disconnect()` is called, before that waits for a `connect()` under way. A
+quick action pressed while a restart is preparing makes it a `quickAction`.
 
 `start` is `alwaysOn`, `restart`, `boot`, `update` or `quickAction`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and

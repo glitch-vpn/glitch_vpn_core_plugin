@@ -6,9 +6,11 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ServiceConnection
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -84,6 +86,10 @@ class GlitchVpnService : VpnService() {
 
         // Past the 15 s Dart waits for the old engine's stop.
         private const val REPLACE_LIMIT_MS = 30_000L
+
+        // A session this old shows that Android's restart did not lead
+        // straight back to the crash.
+        private const val RESTART_LASTED_MS = 60_000L
 
         /**
          * The session's phase, from any thread of the app's process. A change,
@@ -166,6 +172,10 @@ class GlitchVpnService : VpnService() {
 
         internal fun isSystemStartCurrent(attempt: Long): Boolean =
             instance?.systemStarts?.isCurrent(attempt) == true
+
+        /** Android restarted the service after its process died, and [attempt] answers that. */
+        internal fun isRestart(attempt: Long): Boolean =
+            instance?.systemStarts?.reasonOf(attempt) == SystemStarts.REASON_RESTART
 
         internal fun cancelPendingSystemStart(): Boolean = instance?.cancelSystemStart() == true
 
@@ -347,6 +357,11 @@ class GlitchVpnService : VpnService() {
     private val sessionStops = SessionStop(sessions)
     private val revokeWatches = SessionRevokeWatch()
     private val systemStarts = SystemStartSession()
+    private val ownBinding = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName?, service: IBinder?) = Unit
+        override fun onServiceDisconnected(name: ComponentName?) = Unit
+    }
+    private var boundToItself = false
     private val mainHandler = Handler(Looper.getMainLooper())
     private var stuckDisconnectCallback: Runnable? = null
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
@@ -473,8 +488,8 @@ class GlitchVpnService : VpnService() {
             }
             SystemStartArrival.Begin -> Unit
         }
-        if (reason == SystemStarts.REASON_RESTART && !PluginPrefs.isSessionWanted(this)) {
-            Log.w(TAG, "Restarted with no session wanted: stopping")
+        if (reason == SystemStarts.REASON_RESTART && !PluginPrefs.takeRestart(this)) {
+            Log.w(TAG, "Restarted with no session wanted, or right after a restart that did not last: stopping")
             stopWithoutSession()
             return Service.START_NOT_STICKY
         }
@@ -708,10 +723,21 @@ class GlitchVpnService : VpnService() {
             connected = true
             switching = false
             connectedSinceMs = System.currentTimeMillis()
+            keepRestartedSessionOnceLasted()
         }
         // Not before: while the tunnel stands it is the app's default network.
-        if (heldSession.engineStarted()) followDefaultNetwork(SessionKind.Proxy)
+        if (heldSession.engineStarted()) {
+            unbindFromItself()
+            followDefaultNetwork(SessionKind.Proxy)
+        }
         publishPhase()
+    }
+
+    private fun keepRestartedSessionOnceLasted() {
+        val session = sessions.current
+        mainHandler.postDelayed({
+            if (sessions.isCurrent(session) && connected) PluginPrefs.keepRestartedSession(this)
+        }, RESTART_LASTED_MS)
     }
 
     // A clock reading needs no words, so it reads the same in every language.
@@ -905,7 +931,10 @@ class GlitchVpnService : VpnService() {
             destroySystemStartEngine()
             systemStarts.finished()
         }
-        if (disconnectAsked) PluginPrefs.forgetSession(this) else PluginPrefs.wantSession(this)
+        when {
+            disconnectAsked -> PluginPrefs.forgetSession(this)
+            attempt == null || !isRestart(attempt) -> PluginPrefs.wantSession(this)
+        }
         acquireWakeLock()
         systemStarts.connectBegan()
         beginSession()
@@ -1056,6 +1085,7 @@ class GlitchVpnService : VpnService() {
         val fd = pfd?.fd
         if (heldSession.kind != kind) stopFollowingDefaultNetwork()
         heldSession.hold(kind, pfd, builtFrom)
+        if (kind == SessionKind.Tunnel) bindToItself()
         finalized = false
         sessionStartedAtMs = SystemClock.elapsedRealtime()
         startTrafficCount()
@@ -1068,8 +1098,38 @@ class GlitchVpnService : VpnService() {
 
     private fun releaseHeldSession() {
         stopFollowingDefaultNetwork()
-        heldSession.release()
+        letGoOfSession()
         systemStarts.connectEnded()
+    }
+
+    private fun letGoOfSession() {
+        unbindFromItself()
+        heldSession.release()
+    }
+
+    // When a process dies, its tunnel closes before Android handles the death,
+    // and the system lets go of its own binding. If that is the last one with
+    // this intent, the service is detached from the process: never restarted,
+    // its notification left up. A second binding with an equal intent keeps
+    // it in place, and Android restarts it like any sticky service. Flags 0:
+    // the binding does not keep the service up.
+    private fun bindToItself() {
+        if (boundToItself) return
+        boundToItself = true
+        val same = Intent(SERVICE_INTERFACE).setClass(this, GlitchVpnService::class.java)
+        if (!bindService(same, ownBinding, 0)) Log.w(TAG, "The service could not bind to itself")
+    }
+
+    // Android wants the unbind after a refused bind too.
+    private fun unbindFromItself() {
+        if (!boundToItself) return
+        boundToItself = false
+        try {
+            unbindService(ownBinding)
+        } catch (e: RuntimeException) {
+            // The end of a session has more to let go of than this.
+            Log.w(TAG, "The service could not unbind from itself: ${e.message}")
+        }
     }
 
     private fun beginReplace(session: Long?) {
@@ -1547,7 +1607,7 @@ class GlitchVpnService : VpnService() {
         
         releaseWakeLock()
 
-        heldSession.release()
+        letGoOfSession()
 
         leaveForeground()
         destroySystemStartEngine()
@@ -1569,7 +1629,7 @@ class GlitchVpnService : VpnService() {
         stopKeepAliveUpdates()
         releaseWakeLock()
         Log.i(TAG, "onDestroy finalized=$finalized")
-        heldSession.release()
+        letGoOfSession()
         if (instance == this) {
             instance = null
             inForeground = false
