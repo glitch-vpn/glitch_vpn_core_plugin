@@ -125,6 +125,11 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   start as `connecting` ends it, and forgets the proxy's login. A session opened
   by an isolate that died before the engine's start is let go after 60 s, also
   with an interface there that did not open it.
+- An accepted `EngineStart` (0) does not say that the start stands. The core
+  ends or skips, without an event, one for a session older than the newest it
+  has a name for, and a disconnect can reach it before the start it is meant
+  for. So on Android Dart asks the service after the answer (`holdsSession`),
+  and if the session is gone stops it by name and ends the start.
 - A system start's isolate lives for the session it opened. While the
   interface hears the core, the service tells that isolate that its start is up
   (`sessionConnected`). Every other end of the start destroys its engine: the

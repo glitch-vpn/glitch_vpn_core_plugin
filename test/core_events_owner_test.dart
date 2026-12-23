@@ -33,6 +33,8 @@ void main() {
   late List<String> steps;
   late String engine;
   late List<Map<String, String>> starts;
+  late List<int> namedStops;
+  late bool held;
   late CoreStatusPort port;
   // What the core sends once the native side has pointed it at this isolate.
   late void Function(SendPort port) onOffer;
@@ -44,6 +46,8 @@ void main() {
     steps = [];
     engine = '';
     starts = [];
+    namedStops = [];
+    held = true;
     onOffer = (_) {};
     port = CoreStatusPort((offered) async {
       steps.add('offer');
@@ -62,6 +66,10 @@ void main() {
       return engine;
     };
     GlitchVpnCore.debugEngineStop = (_) => 0;
+    GlitchVpnCore.debugEngineStopSession = (session) {
+      namedStops.add(session);
+      return 0;
+    };
     GlitchVpnCore.debugSetTun2SocksConfig =
         ({required mtu, required udpTimeoutSeconds}) {};
     GlitchVpnCore.debugCapabilitiesJsonProvider = () async =>
@@ -86,6 +94,9 @@ void main() {
           return true;
         case 'prepareTunnel':
           return {'fd': 7, 'session': 3};
+        case 'holdsSession':
+          expect(call.arguments, 3);
+          return held;
         case 'stopTunnel':
           steps.add('finalize');
       }
@@ -99,6 +110,7 @@ void main() {
     GlitchVpnCore.debugStatusPort = null;
     GlitchVpnCore.debugActiveEngine = null;
     GlitchVpnCore.debugEngineStop = null;
+    GlitchVpnCore.debugEngineStopSession = null;
     GlitchVpnCore.debugEngineStart = null;
     GlitchVpnCore.debugSetTun2SocksConfig = null;
     GlitchVpnCore.debugCapabilitiesJsonProvider = null;
@@ -181,6 +193,55 @@ void main() {
     await event(504);
     await GlitchVpnCore.debugOnNativeCall(up);
     expect(status.value.status, VpnStatus.disconnected);
+  });
+
+  test('a start whose session the service let go meanwhile is stopped by '
+      'name and ends', () async {
+    await connect();
+    expect(namedStops, isEmpty);
+    expect(status.value.status, VpnStatus.connecting);
+
+    await event(504);
+    held = false;
+    await connect();
+    expect(namedStops, [3]);
+    expect(status.value.status, VpnStatus.disconnected);
+  });
+
+  test('a start whose session is gone ends though its stop cannot be '
+      'asked', () async {
+    held = false;
+    GlitchVpnCore.debugEngineStopSession = (_) => throw StateError('isolate');
+    await connect();
+    expect(status.value.status, VpnStatus.disconnected);
+  });
+
+  test('a start that failed before its answer keeps the reason', () async {
+    held = false;
+    final accepting = GlitchVpnCore.debugEngineStart!;
+    GlitchVpnCore.debugEngineStart =
+        (
+          id, {
+          required config,
+          required tunFd,
+          required dns,
+          required logLevel,
+          opts = const {},
+          dnsConfig,
+        }) async {
+          await event(502, '[Xray] Failed to start: no geo file');
+          return accepting(
+            id,
+            config: config,
+            tunFd: tunFd,
+            dns: dns,
+            logLevel: logLevel,
+            opts: opts,
+          );
+        };
+    await connect();
+    expect(status.value.status, VpnStatus.error);
+    expect(status.value.reason, '[Xray] Failed to start: no geo file');
   });
 
   group('the end of a session', () {
