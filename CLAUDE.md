@@ -162,8 +162,10 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   engine at a caller-owned dir with geoip.dat/geosite.dat; the plugin neither
   downloads nor caches them, and `initialize()` performs no network I/O.
   The same dir is mihomo's home (it writes `cache.db`), and mihomo refuses a
-  start without one; on Android `initialize()` sets `xray.location.asset` to a
-  private no-backup dir so a connect without `geoAssetsDir` still has a home.
+  start without one; on Android a connect without `geoAssetsDir` names a private
+  no-backup dir in its own opts. Never through `SetEnvVar`: the core keeps the
+  folder of a session under way in `xray.location.asset`, which every isolate
+  of the process shares.
 - Android `prepareTunnel` returns a TUN fd; the whole app package is excluded
   from the VPN (`addDisallowedApplication`; in whitelist mode by leaving its UID
   out of the allowed list, with a fallback to the disallowed list when no

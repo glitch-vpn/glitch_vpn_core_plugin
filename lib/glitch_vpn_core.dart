@@ -1485,6 +1485,7 @@ class GlitchVpnCore {
   @visibleForTesting
   static void debugResetInitialization() {
     _ffiInitialization = null;
+    _androidEngineHome = null;
     _endsNamedSessionOnly = false;
     _coreUsesService = false;
     _proxySession = false;
@@ -1528,25 +1529,29 @@ class GlitchVpnCore {
     // Before InitializeController (reads GLITCH_PPROF_ADDR).
     const profilerAddress = String.fromEnvironment('GLITCH_PPROF_ADDR');
     if (profilerAddress.isNotEmpty) {
-      GlitchVpnCoreFfi.instance.setEnvVar('GLITCH_PPROF_ADDR', profilerAddress);
+      GlitchVpnCoreFfi.setEnvVar('GLITCH_PPROF_ADDR', profilerAddress);
     }
     await (override?.initialize ?? GlitchVpnCoreFfi.instance.initialize)();
-    if (Platform.isAndroid) await _setAndroidEngineHome();
+    if (_isAndroid) await _readAndroidEngineHome();
     _coreUsesService = usesService;
   }
 
   // Android has no directory the core could default to, and mihomo refuses a
-  // start without a writable home. A connect's geoAssetsDir still wins: the
-  // core swaps it in for that session and puts this one back after. With no
-  // answer here, the core's own refusal says what is missing.
-  static Future<void> _setAndroidEngineHome() async {
-    String? dir;
+  // start without a writable home. With no answer here, the core's own refusal
+  // says what is missing.
+  static Future<void> _readAndroidEngineHome() async {
     try {
-      dir = await _ch.invokeMethod<String>('engineHomeDir');
+      _androidEngineHome = await _ch.invokeMethod<String>('engineHomeDir');
     } catch (_) {}
-    if (dir == null) return;
-    GlitchVpnCoreFfi.instance.setEnvVar('xray.location.asset', dir);
   }
+
+  static String? _androidEngineHome;
+
+  // Named in the start itself, never through `xray.location.asset`: the core
+  // keeps the folder of a session under way there, and one environment serves
+  // every isolate of the process.
+  static String _sessionFolder(String geoAssetsDir) =>
+      geoAssetsDir.isEmpty ? _androidEngineHome ?? '' : geoAssetsDir;
 
   static bool isRunning() =>
       GlitchVpnCoreFfi.instance.activeEngine().isNotEmpty;
@@ -3337,7 +3342,8 @@ class GlitchVpnCore {
       opts['balancerStrategy'] = balancerStrategy;
     }
     // connect() already trimmed and validated both.
-    if (geoAssetsDir.isNotEmpty) opts['geoAssetsDir'] = geoAssetsDir;
+    final sessionFolder = _sessionFolder(geoAssetsDir);
+    if (sessionFolder.isNotEmpty) opts['geoAssetsDir'] = sessionFolder;
     if (domainStrategy.isNotEmpty) opts['domainStrategy'] = domainStrategy;
     if (proxyMode) {
       opts['proxyPort'] = '$proxyPort';
@@ -3472,7 +3478,8 @@ class GlitchVpnCore {
       opts['balancerStrategy'] = balancerStrategy;
     }
     // connect() already trimmed and validated it.
-    if (geoAssetsDir.isNotEmpty) opts['geoAssetsDir'] = geoAssetsDir;
+    final sessionFolder = _sessionFolder(geoAssetsDir);
+    if (sessionFolder.isNotEmpty) opts['geoAssetsDir'] = sessionFolder;
     if (proxyMode) {
       opts['proxyPort'] = '$proxyPort';
       if (proxyAuth) {
