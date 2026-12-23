@@ -3077,6 +3077,23 @@ class GlitchVpnCore {
         message: 'EngineStart($engine)=$res',
       );
     }
+    await _endStartWithoutService();
+  }
+
+  // The service can let the session go before the core has the start: another
+  // took its place, or a disconnect came first, which the core refused as it did
+  // not know the session yet. Nothing more is reported of the start then.
+  static Future<void> _endStartWithoutService() async {
+    final session = _isAndroid ? _serviceSession : null;
+    if (session == null) return;
+    if (await _serviceHolds(session) != false) return;
+    await _stopNamedSession(session);
+    await _releaseEndedSession();
+    _activeTunnel = null;
+    // An end the core has reported keeps its reason.
+    if (VpnStatusChannel.instance.value.status == VpnStatus.connecting) {
+      VpnStatusChannel.instance.emit(VpnStatus.disconnected);
+    }
   }
 
   /// Whether an error that arrives while an older engine's end is owed is the
