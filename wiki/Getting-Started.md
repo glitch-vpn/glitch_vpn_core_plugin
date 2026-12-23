@@ -398,6 +398,11 @@ of its own, the handler's engine is destroyed, and code that waits for the
 status does not run on. A disconnect handler that runs in that isolate is
 waited for first.
 
+A session the user ended does not come back, wherever in the disconnect the
+process dies: the plugin stores the end when the notification's Disconnect
+reaches its service, when Android says it took the VPN away, and when
+`disconnect()` is called, before that waits for a `connect()` under way.
+
 `start` is `alwaysOn`, `restart`, `boot`, `update` or `quickAction`. An unknown reason is
 always-on. The handler runs in the UI's isolate when one is up, and
 otherwise in a fresh one with none of the UI's state, so it calls

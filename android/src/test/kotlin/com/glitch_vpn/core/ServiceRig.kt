@@ -4,11 +4,16 @@ import android.app.Activity
 import android.app.Notification
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.ServiceConnection
 import android.content.SharedPreferences
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.os.Bundle
 import android.os.Handler
@@ -37,12 +42,13 @@ import org.mockito.invocation.InvocationOnMock
 
 /**
  * The service and the plugins of several engines over Android classes that keep
- * what they are given. What the service posts runs on [runPosted].
+ * what they are given. What the service posts runs on [runPosted], and what it
+ * posts for later on [pass].
  */
 internal class ServiceRig : AutoCloseable {
     private val extras = IdentityHashMap<Any, MutableMap<String, Any?>>()
     private val constructions = mutableListOf<MockedConstruction<*>>()
-    private val engines = mutableListOf<Engine>()
+    val engines = mutableListOf<Engine>()
     private val sendToCore = GlitchVpnCorePlugin.sendCoreEventsTo
     private val bindToCore = GlitchVpnService.bindToCore
     private var tornDown = false
@@ -53,6 +59,15 @@ internal class ServiceRig : AutoCloseable {
 
     /** False once the VPN is no longer this app's. */
     var establishes = true
+
+    /** The transports of the networks that are up. */
+    var networks = listOf<Int>()
+
+    /** What the service is bound to itself with. */
+    var ownBindings = mutableListOf<ServiceConnection>()
+    var storageWrites = true
+    var unbinds = true
+    private val kept = mutableMapOf<String, String?>()
     // A handler is stored for each kind.
     private val stored = mock(SharedPreferences::class.java)
     var timesBound = 0
@@ -60,16 +75,22 @@ internal class ServiceRig : AutoCloseable {
     val established = mutableListOf<ParcelFileDescriptor>()
     private val vpnService = Mockito.mockStatic(VpnService::class.java)
     private val pendingIntents = Mockito.mockStatic(PendingIntent::class.java) { mock(PendingIntent::class.java) }
-    val service: GlitchVpnService
+    lateinit var service: GlitchVpnService
+        private set
 
     init {
         constructions += Mockito.mockConstruction(Handler::class.java) { handler, _ ->
             Mockito.`when`(handler.post(any())).thenAnswer { posted.add(it.getArgument(0)) }
-            Mockito.`when`(handler.postDelayed(any(), Mockito.anyLong())).thenAnswer {
-                delayed.add(it.getArgument<Long>(1) to it.getArgument(0))
+            Mockito.`when`(handler.postDelayed(any(), Mockito.anyLong()))
+                .thenAnswer { delayed.add(Delayed(now + it.getArgument<Long>(1), it.getArgument(0))) }
+            Mockito.`when`(handler.removeCallbacks(any())).thenAnswer { removed ->
+                delayed.removeAll { it.action === removed.getArgument(0) }
+                null
             }
         }
-        constructions += Mockito.mockConstruction(Intent::class.java, keeper())
+        constructions += Mockito.mockConstruction(Intent::class.java, keeper()) { intent, made ->
+            (made.arguments().firstOrNull() as? String)?.let { extras.getOrPut(intent) { mutableMapOf() }["action"] = it }
+        }
         constructions += Mockito.mockConstruction(Bundle::class.java, keeper())
         constructions += Mockito.mockConstruction(
             NotificationCompat.Builder::class.java,
@@ -89,6 +110,13 @@ internal class ServiceRig : AutoCloseable {
         GlitchVpnCorePlugin.sendCoreEventsTo = { sentToCore += it }
         GlitchVpnService.bindToCore = { timesBound++; true }
 
+        Mockito.`when`(stored.contains(any())).thenReturn(true)
+        Mockito.`when`(stored.getString(any(), any())).thenAnswer { kept[it.getArgument(0)] ?: it.getArgument(1) }
+        Mockito.`when`(stored.edit()).thenAnswer { edit() }
+        createService()
+    }
+
+    private fun createService() {
         service = Mockito.spy(GlitchVpnService())
         Mockito.doReturn(mock(PowerManager::class.java)).`when`(service).getSystemService(Context.POWER_SERVICE)
         Mockito.doReturn(mock(NotificationManager::class.java)).`when`(service)
@@ -98,10 +126,58 @@ internal class ServiceRig : AutoCloseable {
         val packages = mock(PackageManager::class.java) { if (it.method.name == "getApplicationInfo") app else null }
         Mockito.doReturn(packages).`when`(service).packageManager
         Mockito.doReturn("app.example").`when`(service).packageName
-        Mockito.`when`(stored.contains(any())).thenReturn(true)
+        Mockito.doAnswer { ownBindings.add(it.getArgument(1)) }.`when`(service)
+            .bindService(any(), any(), Mockito.anyInt())
+        Mockito.doAnswer {
+            require(unbinds && ownBindings.remove(it.getArgument(0))) { "Service not registered" }
+            null
+        }.`when`(service).unbindService(any())
         Mockito.doReturn(stored).`when`(service)
             .getSharedPreferences(any(), Mockito.anyInt())
         service.onCreate()
+    }
+
+    /**
+     * The process dies where it stands: nothing of it runs any more, and only
+     * what was stored with a commit is left.
+     */
+    fun die() {
+        engines.toList().forEach { it.destroy() }
+        posted.clear()
+        delayed.clear()
+        ownBindings.clear()
+        for ((name, fresh) in listOf(
+            "instance" to null, "systemStartEngine" to null, "wakeLock" to null,
+            "inForeground" to false, "disconnectAsked" to false, "phase" to SessionPhase.Idle,
+        )) {
+            GlitchVpnService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(null, fresh)
+        }
+        createService()
+    }
+
+    private fun edit(): SharedPreferences.Editor {
+        val changes = mutableListOf<() -> Unit>()
+        return mock(SharedPreferences.Editor::class.java) { call ->
+            when (call.method.name) {
+                "putString" -> { changes += { kept[call.getArgument(0)] = call.getArgument(1) }; call.mock }
+                "apply" -> null
+                "commit" -> { changes.forEach { it() }; storageWrites }
+                else -> call.mock
+            }
+        }
+    }
+
+    private fun connectivity(): ConnectivityManager {
+        val up = networks.associateBy { mock(Network::class.java) }
+        return mock(ConnectivityManager::class.java) { call ->
+            when (call.method.name) {
+                "getAllNetworks" -> up.keys.toTypedArray()
+                "getNetworkCapabilities" -> mock(NetworkCapabilities::class.java) {
+                    it.method.name == "hasTransport" && it.getArgument<Int>(0) == up[call.getArgument(0)]
+                }
+                else -> null
+            }
+        }
     }
 
     private fun keeper(): MockSettings = withSettings().defaultAnswer { call -> keep(call) }
@@ -112,6 +188,7 @@ internal class ServiceRig : AutoCloseable {
         return when {
             name == "setAction" -> { kept["action"] = call.getArgument(0); call.mock }
             name == "getAction" -> kept["action"]
+            name == "setClass" -> call.mock
             name.startsWith("put") -> { kept[call.getArgument(0)] = call.getArgument(1); call.mock.takeIf { call.method.returnType == Intent::class.java } }
             name == "getParcelableExtra" -> (kept[call.getArgument(0)] as? ResultReceiver)?.let(::delivering)
             name.startsWith("get") && call.arguments.isNotEmpty() ->
@@ -137,6 +214,7 @@ internal class ServiceRig : AutoCloseable {
             "startService", "startForegroundService" -> { beforeStart(); service.onStartCommand(call.getArgument(0), 0, 0); null }
             "getPackageName" -> "app.example"
             "getSharedPreferences" -> stored
+            "getSystemService" -> if (call.getArgument<Any>(0) == Context.CONNECTIVITY_SERVICE) connectivity() else null
             else -> Mockito.RETURNS_DEFAULTS.answer(call)
         }
     }
@@ -145,11 +223,36 @@ internal class ServiceRig : AutoCloseable {
         while (true) (posted.poll() ?: return).run()
     }
 
-    /** What waits for [delayMs], whether or not it has been called off. */
-    fun runDelayed(delayMs: Long) = delayed.filter { it.first == delayMs }.forEach { it.second.run() }
+    /** Time goes by, with whatever was posted for it. */
+    fun pass(ms: Long) {
+        now += ms
+        while (true) {
+            val due = delayed.filter { it.at <= now }.minByOrNull { it.at } ?: return
+            delayed -= due
+            due.action.run()
+        }
+    }
 
-    fun act(action: String) {
-        service.onStartCommand(Intent().apply { this.action = action }, 0, 0)
+    /** What Android does with the service if its process dies now. */
+    fun act(action: String): Int = service.onStartCommand(Intent().apply { this.action = action }, 0, 0)
+
+    fun actNaming(action: String, attempt: Long): Int = service.onStartCommand(Intent().apply {
+        this.action = action
+        putExtra(GlitchVpnService.EXTRA_SYSTEM_START_ATTEMPT, attempt)
+    }, 0, 0)
+
+    /** Android starts the service again after its process died; the attempt, null if it stops at once. */
+    fun restart(): Long? {
+        startEngine("restart")
+        service.onStartCommand(null, 0, 0)
+        return attempt()
+    }
+
+    /** Android hands out again a start the process died in. */
+    fun retry(action: String): Long? {
+        startEngine("restart")
+        service.onStartCommand(Intent().apply { this.action = action }, Service.START_FLAG_RETRY, 0)
+        return attempt()
     }
 
     /** The engine a [systemStart] finds up, so that it makes none of its own. */
@@ -174,8 +277,12 @@ internal class ServiceRig : AutoCloseable {
     /** Android starts the service by itself; the attempt it names to the handler. */
     fun systemStart(): Long {
         act(GlitchVpnService.ACTION_QUICK_START)
+        return checkNotNull(attempt())
+    }
+
+    fun attempt(): Long? {
         val starts = GlitchVpnService::class.java.getDeclaredField("systemStarts").apply { isAccessible = true }
-        return checkNotNull((starts.get(service) as SystemStartSession).attempt)
+        return (starts.get(service) as SystemStartSession).attempt
     }
 
     /** One engine's isolate, as its plugin sees it. */
@@ -226,15 +333,21 @@ internal class ServiceRig : AutoCloseable {
             return given
         }
 
-        fun openTunnel(attempt: Long? = null, addresses: List<String>? = null): Any? = call(
+        fun openTunnel(
+            attempt: Long? = null,
+            addresses: List<String>? = null,
+            disconnectAsked: Boolean = false,
+        ): Any? = call(
             "prepareTunnel",
             mapOf(
                 "notification" to texts, "engineEnded" to true,
                 "systemStartAttempt" to attempt, "addresses" to addresses,
+                "disconnectAsked" to disconnectAsked,
             ),
         ).also(::keepSession)
 
-        fun openProxy() = call("startProxySession", mapOf("notification" to texts)).also(::keepSession)
+        fun openProxy(disconnectAsked: Boolean = false) =
+            call("startProxySession", mapOf("notification" to texts, "disconnectAsked" to disconnectAsked)).also(::keepSession)
 
         private fun keepSession(opened: Any?) {
             ((opened as? Map<*, *>)?.get("session") as? Long)?.let { session = it }
@@ -270,7 +383,10 @@ internal class ServiceRig : AutoCloseable {
     companion object {
         // One handler outlives a rig, as the process does the service.
         private val posted = ConcurrentLinkedQueue<Runnable>()
-        private val delayed = ConcurrentLinkedQueue<Pair<Long, Runnable>>()
+        private val delayed = mutableListOf<Delayed>()
+        private var now = 0L
+
+        private class Delayed(val at: Long, val action: Runnable)
 
         private val texts = listOf(
             "title", "channel", "connecting", "connected", "disconnecting", "disconnectAction",

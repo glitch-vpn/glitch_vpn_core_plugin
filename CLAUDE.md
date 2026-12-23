@@ -182,6 +182,16 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   foreground notification up and not cancellable by the app.
   `LeftoverServiceCheck`, a provider, stops it at the start of the app's next
   process.
+- Whether a sticky restart may connect is one stored value, `session` in
+  `PluginPrefs`, written with `commit()`. Every start stores `wanted`. The first
+  sign of an end by hand removes it, before any wait: `onRevoke` on its binder
+  thread, `ACTION_DISCONNECT`, and `disconnectAsked`, which Dart's
+  `disconnect()` sends before it takes the transition lock. A start that such a
+  disconnect waits for stores nothing wanted. A restart that does not find it
+  stops with no notification. `START_NOT_STICKY` on the way out only spares
+  Android the restart.
+- An `ACTION_START` handed out again (`START_FLAG_RETRY`) has lost whoever would
+  get its tunnel, and goes the way of a restart.
 - A system start has an attempt id the service hands to its handler. A
   Disconnect while the handler is still preparing cancels the attempt: the
   service stops, and the handler's later `connect()` throws

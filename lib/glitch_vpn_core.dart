@@ -1788,6 +1788,7 @@ class GlitchVpnCore {
       final opened = await _ch.invokeMapMethod<String, Object?>(method, {
         ...args,
         'systemStartAttempt': ?_systemStartAttempt,
+        if (_disconnectsAsked != 0) 'disconnectAsked': true,
       });
       _serviceSession = opened?['session'] as int?;
       return opened?['fd'] as int?;
@@ -3632,7 +3633,23 @@ class GlitchVpnCore {
     }
   }
 
+  // Android restarts the service of a process that died. From here on that
+  // must not connect, however long the stop then waits for its turn. A session
+  // this isolate was started to end was marked by whoever pressed Disconnect,
+  // and one that is not there has nothing to mark.
+  static Future<void> _tellDisconnectAsked() async {
+    if (!_isAndroid ||
+        _endsNamedSessionOnly ||
+        VpnStatusChannel.instance.value.status == VpnStatus.disconnected) {
+      return;
+    }
+    try {
+      await _ch.invokeMethod<void>('disconnectAsked', _systemStartAttempt);
+    } catch (_) {}
+  }
+
   static Future<void> _disconnect() async {
+    await _tellDisconnectAsked();
     // A start still pending is never the session this isolate was started for.
     if (!_endsNamedSessionOnly && (_isAndroid || _systemStartAttempt != null)) {
       try {

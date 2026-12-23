@@ -321,6 +321,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     result.error("NO_NOTIFICATION_TEXTS", "prepareTunnel needs the notification texts", null)
                     return
                 }
+                GlitchVpnService.disconnectAsked = call.argument<Boolean>("disconnectAsked") == true
                 val tunnel = TunnelRequest(
                     addresses = call.argument<List<String>>("addresses")?.toTypedArray(),
                     routes = call.argument<List<String>>("routes")?.toTypedArray(),
@@ -342,6 +343,7 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
                     texts == null -> result.error("NO_NOTIFICATION_TEXTS", "startProxySession needs the notification texts", null)
                     ctx == null -> result.error("NO_CONTEXT", "Application context missing", null)
                     else -> {
+                        GlitchVpnService.disconnectAsked = call.argument<Boolean>("disconnectAsked") == true
                         val intent = Intent(ctx, GlitchVpnService::class.java).apply {
                             action = GlitchVpnService.ACTION_START_PROXY
                             putExtra(GlitchVpnService.EXTRA_NOTIFICATION_TEXTS, texts.toBundle())
@@ -434,6 +436,17 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
             "checkSystemStart" -> {
                 if (systemStartIsCurrent((call.arguments as? Number)?.toLong(), result)) result.success(null)
+            }
+
+            // disconnect() says so before it waits for a start or a stop under
+            // way. One that names a start already over ends nothing.
+            "disconnectAsked" -> {
+                val attempt = (call.arguments as? Number)?.toLong()
+                if (attempt == null || GlitchVpnService.isSystemStartCurrent(attempt)) {
+                    GlitchVpnService.disconnectAsked = true
+                    appContext?.let(PluginPrefs::forgetSession)
+                }
+                result.success(null)
             }
 
             "cancelSystemStart" -> {
