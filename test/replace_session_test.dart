@@ -35,6 +35,8 @@ class _Device {
   int startResult = 0;
   String? tunnelRefusal;
   Object? engineEnded;
+  int disconnectsTold = 0;
+  bool? openedForADisconnect;
   bool proxyMayReplace = true;
   Completer<void>? preparing;
   Completer<void>? starting;
@@ -46,6 +48,7 @@ class _Device {
       case 'prepareTunnel' || 'startProxySession':
         steps.add(call.method);
         engineEnded = args['engineEnded'];
+        openedForADisconnect = args['disconnectAsked'] == true;
         await preparing?.future;
         if (tunnelRefusal != null) {
           throw PlatformException(code: tunnelRefusal!);
@@ -53,6 +56,8 @@ class _Device {
         session++;
         final isTunnel = call.method == 'prepareTunnel';
         return {'fd': isTunnel ? 100 + session : null, 'session': session};
+      case 'disconnectAsked':
+        disconnectsTold++;
       case 'proxyMayReplace':
         return proxyMayReplace;
       case 'stopTunnel':
@@ -861,6 +866,43 @@ void main() {
       await engineStopped();
       await replacing;
       expect(device.steps, ['replacing 1', 'stop xray', 'finalize 1']);
+    });
+  });
+
+  group('the service is told of a disconnect', () {
+    test('before it waits for its turn', () async {
+      await sessionUp(VpnEngine.xray);
+      final replacing = expectLater(
+        connect(VpnEngine.mihomo, replace: true),
+        refused('REPLACE_CANCELLED'),
+      );
+      await turns();
+      final disconnecting = core.disconnect();
+      await turns();
+      expect(device.disconnectsTold, 1);
+      expect(device.steps, isNot(contains(startsWith('disconnecting'))));
+      await engineStopped();
+      await replacing;
+      await disconnecting;
+    });
+
+    for (final (kind, proxyPort) in [('tunnel', null), ('proxy', 1080)]) {
+      test('by the $kind that opens before its turn', () async {
+        final connecting = connect(VpnEngine.xray, proxyPort: proxyPort);
+        final disconnecting = core.disconnect();
+        await connecting;
+        expect(device.openedForADisconnect, isTrue);
+        await disconnecting;
+        await engineStopped();
+
+        await connect(VpnEngine.xray, proxyPort: proxyPort);
+        expect(device.openedForADisconnect, isFalse);
+      });
+    }
+
+    test('only when there is something to end', () async {
+      await core.disconnect();
+      expect(device.disconnectsTold, 0);
     });
   });
 

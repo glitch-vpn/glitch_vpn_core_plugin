@@ -106,7 +106,7 @@ internal class SystemStartOwnerTest {
     fun aDisconnectsHandlerThatHangsInTheStartsIsolateIsEnded() {
         val start = disconnected()
         assertFalse(start.destroyed)
-        rig.runDelayed(30_000)
+        rig.pass(30_000)
         assertTrue(start.destroyed)
     }
 

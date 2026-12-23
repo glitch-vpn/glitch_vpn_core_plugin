@@ -423,9 +423,12 @@ void main() {
         'phase': 'disconnecting',
         'session': 5,
       });
+      // Whoever pressed Disconnect has marked that session, not the next one.
       expect(
         calls.map((call) => call.method),
-        isNot(contains('cancelSystemStart')),
+        isNot(
+          anyOf(contains('cancelSystemStart'), contains('disconnectAsked')),
+        ),
       );
     });
 

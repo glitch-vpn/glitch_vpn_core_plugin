@@ -93,6 +93,12 @@ class GlitchVpnService : VpnService() {
         @Volatile var phase: SessionPhase = SessionPhase.Idle
             private set
 
+        /**
+         * The app's Disconnect waits for the start that was asked for last, and
+         * ends it: that session is not wanted. Main thread.
+         */
+        internal var disconnectAsked = false
+
         internal val isCreated: Boolean get() = instance != null
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
         internal val replacingTunnel: Boolean get() = instance?.heldSession?.replacingTunnel == true
@@ -360,12 +366,19 @@ class GlitchVpnService : VpnService() {
         try { bindToCore(this) } catch (_: LinkageError) { false }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
-        Log.i(TAG, "onStartCommand action=$action")
+        // Android hands a start out again when the process died before it was
+        // done. Whoever would get its tunnel died too: it is a restart.
+        val orphaned = flags and Service.START_FLAG_RETRY != 0 &&
+            (intent?.action == ACTION_START || intent?.action == ACTION_START_PROXY)
+        val action = intent?.action?.takeUnless { orphaned }
+        Log.i(TAG, "onStartCommand action=${intent?.action} orphaned=$orphaned")
+        // It may have been a foreground start, which has to reach
+        // startForeground even if the service then stops.
+        if (orphaned) startForegroundQuietly()
         if (!sessions.isEndedBy(intent.endedSession())) {
             Log.i(TAG, "$action names an earlier session: nothing to do")
             stopIfIdle()
-            return if (heldSession.held) Service.START_STICKY else Service.START_NOT_STICKY
+            return ifKilled()
         }
 
         return when (action) {
@@ -383,9 +396,13 @@ class GlitchVpnService : VpnService() {
             // restart; boot and package-replace are the receivers; a quick
             // action is the app's own native code; the rest (always-on,
             // android.net.VpnService) stays always-on.
-            else -> handleSystemStart(SystemStarts.systemStartReason(action, intent != null))
+            else -> handleSystemStart(SystemStarts.systemStartReason(action, intent != null && !orphaned))
         }
     }
+
+    // A session on its way out does not come back.
+    private fun ifKilled(): Int =
+        if (heldSession.held && !disconnecting) Service.START_STICKY else Service.START_NOT_STICKY
 
     private fun Intent?.systemStartAttempt(): Long? =
         this?.getLongExtra(EXTRA_SYSTEM_START_ATTEMPT, 0L)?.takeIf { it != 0L }
@@ -442,7 +459,7 @@ class GlitchVpnService : VpnService() {
             SystemStartArrival.KeepSession -> {
                 Log.i(TAG, "System start over a live session: nothing to do")
                 if (fromReceiver) startForegroundQuietly()
-                return Service.START_STICKY
+                return ifKilled()
             }
             SystemStartArrival.Absorbed -> {
                 Log.i(TAG, "System start kept the in-flight reason over $reason")
@@ -455,6 +472,11 @@ class GlitchVpnService : VpnService() {
                 return Service.START_NOT_STICKY
             }
             SystemStartArrival.Begin -> Unit
+        }
+        if (reason == SystemStarts.REASON_RESTART && !PluginPrefs.isSessionWanted(this)) {
+            Log.w(TAG, "Restarted with no session wanted: stopping")
+            stopWithoutSession()
+            return Service.START_NOT_STICKY
         }
         val session = beginSession()
         val attempt = checkNotNull(systemStarts.attempt)
@@ -508,7 +530,7 @@ class GlitchVpnService : VpnService() {
             }
             SystemStartDecline.StopIfIdle -> stopIfIdle()
         }
-        return Service.START_NOT_STICKY
+        return ifKilled()
     }
 
     // The in-flight handler reads the raised reason, or its decline runs it
@@ -870,11 +892,11 @@ class GlitchVpnService : VpnService() {
         if (attempt != null && !systemStarts.isCurrent(attempt)) {
             sendStartError(intent, SYSTEM_START_CANCELLED, "Android system start was cancelled")
             stopIfIdle()
-            return Service.START_NOT_STICKY
+            return ifKilled()
         }
         if (!allowsSession(kind)) {
             sendStartError(intent, "ALWAYS_ON_REQUIRES_VPN", "Android always-on requires a VPN tunnel")
-            return Service.START_NOT_STICKY
+            return ifKilled()
         }
         // Another engine opens the session. Whatever the system start's isolate
         // held or was about to open is over, and so nothing about this session
@@ -883,6 +905,7 @@ class GlitchVpnService : VpnService() {
             destroySystemStartEngine()
             systemStarts.finished()
         }
+        if (disconnectAsked) PluginPrefs.forgetSession(this) else PluginPrefs.wantSession(this)
         acquireWakeLock()
         systemStarts.connectBegan()
         beginSession()
@@ -1234,7 +1257,7 @@ class GlitchVpnService : VpnService() {
         if (finalized) return Service.START_NOT_STICKY
         showDisconnecting()
         finalizeIfStuck("ACTION_DISCONNECTING", 15_000)
-        return Service.START_STICKY
+        return Service.START_NOT_STICKY
     }
 
     // Safety net: if ACTION_FINALIZE never arrives (race/crash), self-finalize.
@@ -1313,7 +1336,7 @@ class GlitchVpnService : VpnService() {
         // A second revoke or Disconnect of this session must not call the
         // handler. A session that has already ended must not stop the next.
         if (sessionStops.claim(session, disconnectSource) == null) {
-            return Service.START_STICKY
+            return Service.START_NOT_STICKY
         }
         cancelRevokeWatch()
         Log.i(TAG, "$source received: $disconnectSource")
@@ -1354,10 +1377,11 @@ class GlitchVpnService : VpnService() {
 
         finalizeIfStuck(source, safetyDelayMs)
 
-        return Service.START_STICKY
+        return Service.START_NOT_STICKY
     }
 
     private fun handleActionDisconnect(): Int {
+        PluginPrefs.forgetSession(this)
         return requestCoreDisconnect(
             "ACTION_DISCONNECT",
             DisconnectSource.NOTIFICATION,
@@ -1369,6 +1393,8 @@ class GlitchVpnService : VpnService() {
     override fun onRevoke() {
         // Binder thread. The session Android revoked is the one current now,
         // not the one current when the post runs: a new tunnel may have started.
+        // That one stores for itself that it is wanted.
+        if (heldSession.shouldHandleRevoke()) PluginPrefs.forgetSession(this)
         heldSession.interfaceRevoked()
         sessionGuards.clear()
         val session = sessions.current
