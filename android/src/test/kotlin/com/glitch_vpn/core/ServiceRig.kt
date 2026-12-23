@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
 import android.os.ResultReceiver
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
@@ -82,6 +83,18 @@ internal class ServiceRig : AutoCloseable {
     // A handler is stored for each kind.
     private val stored = mock(SharedPreferences::class.java)
     var timesBound = 0
+    var wakeLockHeld = false
+        private set
+    var notificationUp = false
+        private set
+    private val wakeLock = mock(PowerManager.WakeLock::class.java) { call ->
+        when (call.method.name) {
+            "isHeld" -> wakeLockHeld
+            "acquire" -> { wakeLockHeld = true; null }
+            "release" -> { wakeLockHeld = false; null }
+            else -> null
+        }
+    }
     val sentToCore = mutableListOf<Long>()
 
     /** What the core does with the service's stop, on the thread it is asked on. */
@@ -89,6 +102,7 @@ internal class ServiceRig : AutoCloseable {
     private val stopsAsked = ConcurrentLinkedQueue<Long>()
     val established = mutableListOf<ParcelFileDescriptor>()
     private val vpnService = Mockito.mockStatic(VpnService::class.java)
+    private val clock = Mockito.mockStatic(SystemClock::class.java)
     private val pendingIntents = Mockito.mockStatic(PendingIntent::class.java) { mock(PendingIntent::class.java) }
 
     /** Android numbers the commands it hands to the service. */
@@ -126,6 +140,7 @@ internal class ServiceRig : AutoCloseable {
                 }
             }
         }
+        clock.`when`<Long> { SystemClock.elapsedRealtime() }.thenAnswer { now }
         vpnService.`when`<Intent> { VpnService.prepare(any()) }.thenAnswer { consentsRead++; consent }
         GlitchVpnCorePlugin.sendCoreEventsTo = { sentToCore += it }
         GlitchVpnService.bindToCore = { timesBound++; true }
@@ -139,9 +154,18 @@ internal class ServiceRig : AutoCloseable {
 
     private fun createService() {
         service = Mockito.spy(GlitchVpnService())
-        Mockito.doReturn(mock(PowerManager::class.java)).`when`(service).getSystemService(Context.POWER_SERVICE)
-        Mockito.doReturn(mock(NotificationManager::class.java)).`when`(service)
-            .getSystemService(Context.NOTIFICATION_SERVICE)
+        val power = mock(PowerManager::class.java) { if (it.method.name == "newWakeLock") wakeLock else null }
+        Mockito.doReturn(power).`when`(service).getSystemService(Context.POWER_SERVICE)
+        val notifications = mock(NotificationManager::class.java) {
+            if (it.method.name == "notify") notificationUp = true
+            null
+        }
+        Mockito.doReturn(notifications).`when`(service).getSystemService(Context.NOTIFICATION_SERVICE)
+        Mockito.doAnswer { notificationUp = true; null }.`when`(service).startForeground(Mockito.anyInt(), any())
+        Mockito.doAnswer {
+            if (it.getArgument<Int>(0) == Service.STOP_FOREGROUND_REMOVE) notificationUp = false
+            null
+        }.`when`(service).stopForeground(Mockito.anyInt())
         val app = mock(ApplicationInfo::class.java) { "label" }
         Mockito.doReturn(app).`when`(service).applicationInfo
         val packages = mock(PackageManager::class.java) { if (it.method.name == "getApplicationInfo") app else null }
@@ -167,6 +191,7 @@ internal class ServiceRig : AutoCloseable {
         posted.clear()
         delayed.clear()
         ownBindings.clear()
+        wakeLockHeld = false
         for ((name, fresh) in listOf(
             "instance" to null, "systemStartEngine" to null, "wakeLock" to null,
             "inForeground" to false, "disconnectAsked" to false, "phase" to SessionPhase.Idle,
@@ -242,11 +267,15 @@ internal class ServiceRig : AutoCloseable {
 
     /** The sessions the service has asked the core to stop, once every call it made has returned. */
     fun stopsInCore(): List<Long> {
+        check(coreCallsReturn()) { CORE_HOLDS_THREAD }
+        return stopsAsked.toList()
+    }
+
+    private fun coreCallsReturn(): Boolean {
         val returned = CountDownLatch(1)
         val calls = GlitchVpnService::class.java.getDeclaredField("coreCalls").apply { isAccessible = true }
         (calls.get(null) as CoreCallThread).callInTurn { returned.countDown() }
-        check(returned.await(5, TimeUnit.SECONDS)) { "The core still holds the service's thread" }
-        return stopsAsked.toList()
+        return returned.await(5, TimeUnit.SECONDS)
     }
 
     fun runPosted() {
@@ -416,19 +445,25 @@ internal class ServiceRig : AutoCloseable {
         engines.toList().forEach { it.destroy() }
         service.onDestroy()
         systemStartEngine = null
+        // The thread outlives the rig: a stop still waiting there would reach the next one.
+        val coreIsDone = coreCallsReturn()
         GlitchVpnCorePlugin.sendCoreEventsTo = sendToCore
         GlitchVpnService.bindToCore = bindToCore
         GlitchVpnService.stopInCore = stopInCore
         constructions.forEach { it.close() }
         vpnService.close()
+        clock.close()
         pendingIntents.close()
         flutter?.close()
         setSdk(0)
         posted.clear()
         delayed.clear()
+        check(coreIsDone) { CORE_HOLDS_THREAD }
     }
 
     companion object {
+        private const val CORE_HOLDS_THREAD = "The core still holds the service's thread"
+
         // One handler outlives a rig, as the process does the service.
         private val posted = ConcurrentLinkedQueue<Runnable>()
         private val delayed = mutableListOf<Delayed>()

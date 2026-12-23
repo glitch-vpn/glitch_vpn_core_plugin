@@ -56,19 +56,18 @@ internal class CoreCallThreadTest {
         val coreCalls = CoreCallThread()
         val release = CountDownLatch(1)
         val ran = ConcurrentLinkedQueue<String>()
-        val uncaught = ConcurrentLinkedQueue<Throwable>()
-        coreCalls.callInTurn { Thread.currentThread().setUncaughtExceptionHandler { _, e -> uncaught += e } }
+        val ranOn = ConcurrentLinkedQueue<Thread>()
         coreCalls.callIfIdle({ release.await(); ran += "first" }) { }
-        coreCalls.callInTurn { ran += "second" }
+        coreCalls.callInTurn { ran += "second"; ranOn += Thread.currentThread() }
         coreCalls.callInTurn { throw UnsatisfiedLinkError("no such call") }
         val last = CountDownLatch(1)
-        coreCalls.callInTurn { ran += "last"; last.countDown() }
+        coreCalls.callInTurn { ran += "last"; ranOn += Thread.currentThread(); last.countDown() }
         assertEquals(emptyList(), ran.toList())
 
         release.countDown()
         assertTrue(last.await(5, TimeUnit.SECONDS))
         assertEquals(listOf("first", "second", "last"), ran.toList())
-        // On Android an uncaught exception ends the process.
-        assertEquals(emptyList(), uncaught.toList())
+        // An exception let through ends the thread, and on Android the process: the executor would go on with another.
+        assertEquals(1, ranOn.toSet().size)
     }
 }
