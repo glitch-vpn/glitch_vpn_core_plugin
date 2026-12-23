@@ -8,6 +8,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 import org.mockito.Mockito
 
 /** The service gives up on whoever was to stop the engine, and stops it by the session's name. */
@@ -32,6 +33,15 @@ internal class StopWithoutIsolateTest {
     private fun assertLetGo() {
         assertNull(GlitchVpnService.sessionKind)
         assertFalse(GlitchVpnService.inForeground)
+        assertFalse(rig.notificationUp)
+        assertFalse(rig.wakeLockHeld)
+        assertEquals(emptyList(), rig.ownBindings)
+    }
+
+    private fun assertHeld() {
+        assertTrue(rig.notificationUp)
+        assertTrue(rig.wakeLockHeld)
+        assertEquals(1, rig.ownBindings.size)
     }
 
     @Test
@@ -41,6 +51,7 @@ internal class StopWithoutIsolateTest {
         gone.destroy()
         rig.pass(14_999)
         assertEquals(emptyList(), rig.stopsInCore())
+        assertHeld()
 
         rig.pass(1)
         assertEquals(listOf(gone.session), rig.stopsInCore())
@@ -55,6 +66,47 @@ internal class StopWithoutIsolateTest {
         gone.destroy()
         rig.pass(15_000)
         assertEquals(listOf(gone.session), rig.stopsInCore())
+        assertLetGo()
+    }
+
+    @Test
+    fun aRevokesLimitStaysWhenDisconnectingArrives() {
+        val opener = shown().apply { openTunnel() }
+        rig.service.onRevoke()
+        rig.runPosted()
+        rig.pass(1_000)
+        opener.phase("disconnecting")
+        rig.pass(3_999)
+        assertEquals(emptyList(), rig.stopsInCore())
+        assertHeld()
+
+        rig.pass(1)
+        assertEquals(listOf(opener.session), rig.stopsInCore())
+        assertLetGo()
+    }
+
+    @Test
+    fun aRevokeBringsTheLimitNearer() {
+        val opener = shown().apply { openTunnel(); phase("disconnecting") }
+        rig.pass(1_000)
+        rig.service.onRevoke()
+        rig.runPosted()
+        rig.pass(5_000)
+        assertEquals(listOf(opener.session), rig.stopsInCore())
+        assertLetGo()
+    }
+
+    @Test
+    fun anEarlierSessionsLimitIsNotTheNextOnes() {
+        val opener = shown().apply { openTunnel() }
+        press()
+        rig.pass(10_000)
+        opener.openTunnel()
+        press()
+        rig.pass(14_999)
+        assertEquals(emptyList(), rig.stopsInCore())
+        rig.pass(1)
+        assertEquals(listOf(opener.session), rig.stopsInCore())
         assertLetGo()
     }
 

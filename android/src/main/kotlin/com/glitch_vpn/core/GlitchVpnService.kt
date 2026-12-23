@@ -317,6 +317,8 @@ class GlitchVpnService : VpnService() {
         }
     }
 
+    private class StuckDisconnect(val session: Long, val atMs: Long, val finalize: Runnable)
+
     private class CancelledSystemStartEngine(
         val engine: FlutterEngine,
         val timeout: Runnable,
@@ -376,7 +378,7 @@ class GlitchVpnService : VpnService() {
     }
     private var boundToItself = false
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var stuckDisconnectCallback: Runnable? = null
+    private var stuckDisconnect: StuckDisconnect? = null
     private var defaultNetworkCallback: ConnectivityManager.NetworkCallback? = null
     private var networkFollow: DefaultNetworkFollow<Network>? = null
     private var followedNetwork: Network? = null
@@ -1368,9 +1370,13 @@ class GlitchVpnService : VpnService() {
     private fun stopEngineOf(session: Long) = coreCalls.callInTurn { stopInCore(session) }
 
     // Safety net: if ACTION_FINALIZE never arrives (race/crash), self-finalize.
+    // A session's limit only moves nearer: a revoke's stays when the
+    // Disconnecting it brings arrives.
     private fun finalizeIfStuck(source: String, delayMs: Long) {
         val session = sessions.current
-        stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
+        val atMs = SystemClock.elapsedRealtime() + delayMs
+        stuckDisconnect?.let { if (it.session == session && it.atMs <= atMs) return }
+        dropStuckDisconnect()
         val callback = Runnable {
             if (sessions.isCurrent(session) && disconnecting && !finalized) {
                 Log.w(TAG, "Safety timeout: forcing finalize after $source")
@@ -1378,8 +1384,13 @@ class GlitchVpnService : VpnService() {
                 handleActionFinalize()
             }
         }
-        stuckDisconnectCallback = callback
+        stuckDisconnect = StuckDisconnect(session, atMs, callback)
         mainHandler.postDelayed(callback, delayMs)
+    }
+
+    private fun dropStuckDisconnect() {
+        stuckDisconnect?.let { mainHandler.removeCallbacks(it.finalize) }
+        stuckDisconnect = null
     }
 
     // "ip/prefix", or a bare ip read as a single host.
@@ -1655,8 +1666,7 @@ class GlitchVpnService : VpnService() {
         val startNext = systemStarts.sessionEnded(coreStopped)
         endSession()
         stopFollowingDefaultNetwork()
-        stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
-        stuckDisconnectCallback = null
+        dropStuckDisconnect()
         stopKeepAliveUpdates()
         finalized = true
         
@@ -1680,7 +1690,7 @@ class GlitchVpnService : VpnService() {
         stopFollowingDefaultNetwork()
         systemStarts.finished()
         endSession()
-        stuckDisconnectCallback?.let { mainHandler.removeCallbacks(it) }
+        dropStuckDisconnect()
         destroySystemStartEngine()
         markHeadlessDisconnectFinished()
         stopKeepAliveUpdates()
