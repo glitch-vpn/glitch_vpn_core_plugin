@@ -28,7 +28,7 @@
             android:foregroundServiceType="specialUse"
             tools:targetApi="upsidedowncake">
             <property
-                android:name="android.app.special_use_fgs_reason"
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="specialUseVpn" />
             <intent-filter>
                 <action android:name="android.net.VpnService" />
