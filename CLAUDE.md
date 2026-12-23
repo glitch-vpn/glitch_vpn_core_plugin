@@ -138,6 +138,12 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   exception is a Disconnect whose handler runs there: the tunnel and the
   notification go at once, and the engine becomes that handler's, which has as
   long to finish as in an isolate of its own and asks for `over` as there.
+- No isolate has to live for a stop. Where the service gives up on one (15 s
+  after a Disconnect, 5 s after a revoke, 30 s into a replace) it stops the
+  engine itself, by the session's name (`nativeStopSession`), and lets go
+  without waiting for the answer: closing its descriptor ends no engine, since
+  the core holds a copy. The call is queued on the core's thread
+  (`callInTurn`), and a core without it is caught there.
 - A disconnect's handler is started for one session and touches no other: by
   the time its isolate is up the next can have begun. It gets the session's
   number, stops the engine with `EngineStopSession`, which the core refuses

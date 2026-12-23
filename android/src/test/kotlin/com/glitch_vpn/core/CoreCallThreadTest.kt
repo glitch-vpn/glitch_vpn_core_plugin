@@ -1,5 +1,6 @@
 package com.glitch_vpn.core
 
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
@@ -48,5 +49,26 @@ internal class CoreCallThreadTest {
         val next = CountDownLatch(1)
         assertTrue(coreCalls.callIfIdle({ "ok" }) { next.countDown() })
         assertTrue(next.await(5, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun callInTurnWaitsForTheOneThatRunsAndIsNotSkipped() {
+        val coreCalls = CoreCallThread()
+        val release = CountDownLatch(1)
+        val ran = ConcurrentLinkedQueue<String>()
+        val uncaught = ConcurrentLinkedQueue<Throwable>()
+        coreCalls.callInTurn { Thread.currentThread().setUncaughtExceptionHandler { _, e -> uncaught += e } }
+        coreCalls.callIfIdle({ release.await(); ran += "first" }) { }
+        coreCalls.callInTurn { ran += "second" }
+        coreCalls.callInTurn { throw UnsatisfiedLinkError("no such call") }
+        val last = CountDownLatch(1)
+        coreCalls.callInTurn { ran += "last"; last.countDown() }
+        assertEquals(emptyList(), ran.toList())
+
+        release.countDown()
+        assertTrue(last.await(5, TimeUnit.SECONDS))
+        assertEquals(listOf("first", "second", "last"), ran.toList())
+        // On Android an uncaught exception ends the process.
+        assertEquals(emptyList(), uncaught.toList())
     }
 }

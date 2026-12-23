@@ -157,6 +157,9 @@ class GlitchVpnService : VpnService() {
         @VisibleForTesting
         internal var bindToCore: (GlitchVpnService) -> Boolean = { it.nativeBindSessionGuard() }
 
+        @VisibleForTesting
+        internal var stopInCore: (session: Long) -> Unit = { nativeStopSession(it) }
+
         // The core is one per process, and so is the thread the service calls
         // it on: a call still blocked when a service is re-created holds back
         // the next instance's calls too, rather than parking a thread each.
@@ -284,6 +287,14 @@ class GlitchVpnService : VpnService() {
          */
         @JvmStatic
         external fun nativeSendEventsTo(port: Long)
+
+        /**
+         * Stops whatever the core starts or runs while [session] is the last
+         * one a start named to it. Any other name, and a stop already under
+         * way, change nothing. It can wait for the core: only coreCalls calls it.
+         */
+        @JvmStatic
+        private external fun nativeStopSession(session: Long)
 
         /**
          * (always-on, lockdown) while a tunnel runs; null with none or below
@@ -1173,6 +1184,7 @@ class GlitchVpnService : VpnService() {
         mainHandler.postDelayed({
             if (sessions.isCurrent(replaced) && heldSession.replacing) {
                 Log.w(TAG, "No session took the place of the stopped one: finalizing")
+                stopEngineOf(replaced)
                 handleActionFinalize()
             }
         }, REPLACE_LIMIT_MS)
@@ -1351,6 +1363,10 @@ class GlitchVpnService : VpnService() {
         return Service.START_NOT_STICKY
     }
 
+    // The isolate that was to stop the engine can be gone, and closing the
+    // interface here does not end one: the core holds its own copy.
+    private fun stopEngineOf(session: Long) = coreCalls.callInTurn { stopInCore(session) }
+
     // Safety net: if ACTION_FINALIZE never arrives (race/crash), self-finalize.
     private fun finalizeIfStuck(source: String, delayMs: Long) {
         val session = sessions.current
@@ -1358,6 +1374,7 @@ class GlitchVpnService : VpnService() {
         val callback = Runnable {
             if (sessions.isCurrent(session) && disconnecting && !finalized) {
                 Log.w(TAG, "Safety timeout: forcing finalize after $source")
+                stopEngineOf(session)
                 handleActionFinalize()
             }
         }

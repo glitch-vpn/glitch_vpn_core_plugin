@@ -36,6 +36,8 @@ import java.lang.reflect.Field
 import java.nio.ByteBuffer
 import java.util.IdentityHashMap
 import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import org.mockito.MockSettings
 import org.mockito.MockedConstruction
 import org.mockito.MockedStatic
@@ -56,6 +58,7 @@ internal class ServiceRig : AutoCloseable {
     val engines = mutableListOf<Engine>()
     private val sendToCore = GlitchVpnCorePlugin.sendCoreEventsTo
     private val bindToCore = GlitchVpnService.bindToCore
+    private val stopInCore = GlitchVpnService.stopInCore
     private var tornDown = false
 
     /** What Android's consent answers; a dialog's intent when it is missing. */
@@ -80,6 +83,10 @@ internal class ServiceRig : AutoCloseable {
     private val stored = mock(SharedPreferences::class.java)
     var timesBound = 0
     val sentToCore = mutableListOf<Long>()
+
+    /** What the core does with the service's stop, on the thread it is asked on. */
+    @Volatile var coreStops: () -> Unit = {}
+    private val stopsAsked = ConcurrentLinkedQueue<Long>()
     val established = mutableListOf<ParcelFileDescriptor>()
     private val vpnService = Mockito.mockStatic(VpnService::class.java)
     private val pendingIntents = Mockito.mockStatic(PendingIntent::class.java) { mock(PendingIntent::class.java) }
@@ -122,6 +129,7 @@ internal class ServiceRig : AutoCloseable {
         vpnService.`when`<Intent> { VpnService.prepare(any()) }.thenAnswer { consentsRead++; consent }
         GlitchVpnCorePlugin.sendCoreEventsTo = { sentToCore += it }
         GlitchVpnService.bindToCore = { timesBound++; true }
+        GlitchVpnService.stopInCore = { stopsAsked += it; coreStops() }
 
         Mockito.`when`(stored.contains(any())).thenReturn(true)
         Mockito.`when`(stored.getString(any(), any())).thenAnswer { kept[it.getArgument(0)] ?: it.getArgument(1) }
@@ -230,6 +238,15 @@ internal class ServiceRig : AutoCloseable {
             "getSystemService" -> if (call.getArgument<Any>(0) == Context.CONNECTIVITY_SERVICE) connectivity() else null
             else -> Mockito.RETURNS_DEFAULTS.answer(call)
         }
+    }
+
+    /** The sessions the service has asked the core to stop, once every call it made has returned. */
+    fun stopsInCore(): List<Long> {
+        val returned = CountDownLatch(1)
+        val calls = GlitchVpnService::class.java.getDeclaredField("coreCalls").apply { isAccessible = true }
+        (calls.get(null) as CoreCallThread).callInTurn { returned.countDown() }
+        check(returned.await(5, TimeUnit.SECONDS)) { "The core still holds the service's thread" }
+        return stopsAsked.toList()
     }
 
     fun runPosted() {
@@ -401,6 +418,7 @@ internal class ServiceRig : AutoCloseable {
         systemStartEngine = null
         GlitchVpnCorePlugin.sendCoreEventsTo = sendToCore
         GlitchVpnService.bindToCore = bindToCore
+        GlitchVpnService.stopInCore = stopInCore
         constructions.forEach { it.close() }
         vpnService.close()
         pendingIntents.close()

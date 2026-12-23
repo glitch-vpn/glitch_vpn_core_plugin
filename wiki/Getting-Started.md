@@ -197,9 +197,10 @@ and the previous session's server, exit IP and stats are cleared as it starts.
 Only the Android service closes a descriptor: in step 3, in step 5, and at the
 end of the session that holds it. Such an end is a disconnect, an engine's
 failure, a replace that failed, the notification's Disconnect or a revoke left
-unanswered, or 30 seconds after step 1 with no new session. An end carries the
-number of its session, and the service ignores one that names an earlier
-session.
+unanswered, or 30 seconds after step 1 with no new session. An end the service
+makes because nobody else did also asks the core to stop the session's engine.
+An end carries the number of its session, and the service ignores one that names
+an earlier session.
 
 A replace that fails at any of these steps ends as a connect that fails: the
 status says `error`, once, and nothing is left running. `disconnect()` during a
