@@ -639,6 +639,53 @@ class VpnDns {
   };
 }
 
+/// Names the running session to the core, which gives every start, switch and
+/// return to the previous session another one. Opaque: only equality counts,
+/// and only [GlitchVpnCore.sessionMark] gives one that is worth sending.
+@immutable
+class VpnSessionMark {
+  final String value;
+
+  const VpnSessionMark(this.value);
+
+  @override
+  bool operator ==(Object other) =>
+      other is VpnSessionMark && other.value == value;
+
+  @override
+  int get hashCode => value.hashCode;
+}
+
+/// Reads [GlitchVpnCore.sessionMark] and holds only what it told last, so there
+/// is no mark here to write.
+class _SessionMarkListenable extends ChangeNotifier
+    implements ValueListenable<VpnSessionMark?> {
+  _SessionMarkListenable() {
+    VpnStatusChannel.instance.listenable.addListener(update);
+  }
+
+  final _controller = StreamController<VpnSessionMark>.broadcast(sync: true);
+  VpnSessionMark? _told;
+
+  @override
+  VpnSessionMark? get value => GlitchVpnCore.instance.sessionMark;
+
+  void update() {
+    // A stop that is refused leaves the session as it was.
+    if (VpnStatusChannel.instance.value.status
+        case VpnStatus.disconnected ||
+            VpnStatus.connecting ||
+            VpnStatus.error) {
+      GlitchVpnCore._mark = null;
+    }
+    final mark = value;
+    if (mark == _told) return;
+    _told = mark;
+    notifyListeners();
+    if (mark != null) _controller.add(mark);
+  }
+}
+
 class GlitchVpnCore {
   GlitchVpnCore._();
   static final GlitchVpnCore instance = GlitchVpnCore._();
@@ -774,6 +821,22 @@ class GlitchVpnCore {
 
   /// Null until the first 510 of the session.
   VpnSessionChange? get sessionChange => VpnSessionChangeChannel.instance.value;
+
+  /// The mark of the running session, for `inPlaceOf` of [connect]. The core
+  /// tells it just after `connected`, and no status follows it. Silent when the
+  /// mark goes - see [onServerSelectionChanged].
+  Stream<VpnSessionMark> get onSessionMarkChanged =>
+      _markListenable._controller.stream;
+
+  ValueListenable<VpnSessionMark?> get sessionMarkListenable => _markListenable;
+
+  /// Null unless a session is connected and the core says that it can be changed
+  /// in place: also while a change is open, for a proxy, and with a core that
+  /// takes no mark.
+  VpnSessionMark? get sessionMark =>
+      VpnStatusChannel.instance.value.status == VpnStatus.connected
+      ? _mark
+      : null;
 
   /// Event 601, a repeat of the same state included, and the replay when a
   /// status port is registered. A disconnect does not end it: the block
@@ -1457,7 +1520,7 @@ class GlitchVpnCore {
         // one already attached. Listening again would load the library for
         // a session the plugin is already in.
         final tracked = _activeTunnel == active;
-        if (_activeTunnel == null) _proxySession = false;
+        _letEndedProxyGo();
         _activeTunnel = active;
         // An engine that is starting or stopping counts as running too. How
         // that ends is the core's to report.
@@ -1516,6 +1579,7 @@ class GlitchVpnCore {
     _swapInstance = null;
     _swapRevision = -1;
     _retiredInstance = null;
+    _forgetMark();
     _replayPending = false;
     _sessionChangeStopped = false;
     _inheritedDeadline?.cancel();
@@ -2014,9 +2078,47 @@ class GlitchVpnCore {
   static Timer? _inheritedDeadline;
   static final _swapRandom = Random.secure();
 
+  static PlatformException _swapNotPossible() => PlatformException(
+    code: 'SWAP_NOT_POSSIBLE',
+    message: 'the session cannot be changed in place',
+  );
+
+  /// Throws unless the session of [mark] runs and no [disconnect] waits. A
+  /// change that is open and not heard of yet is the core's to refuse.
+  static void _checkStillRuns(VpnSessionMark mark) {
+    if (instance.sessionMark != mark || _disconnectsAsked != 0) {
+      throw _swapNotPossible();
+    }
+  }
+
+  // `swapOf` of the last 510 or 511, which the core sends only while that
+  // session can be changed in place.
+  static VpnSessionMark? _mark;
+  static final _markListenable = _SessionMarkListenable();
+
+  static void _forgetMark() {
+    _mark = null;
+    _markListenable.update();
+  }
+
+  static bool _isOfAnotherCore(String instance) =>
+      instance == _retiredInstance ||
+      (_swapInstance != null && instance != _swapInstance);
+
+  /// Reads the mark of the 510 or 511 [raw], ahead of its handler.
+  static void _hearMark(String raw, String instance, int revision) {
+    _letEndedProxyGo();
+    // The Windows service can tell of its own session while a proxy runs here.
+    if (_proxySession) return;
+    if (_isOfAnotherCore(instance) || revision < _swapRevision) return;
+    final swapOf = (jsonDecode(raw) as Map)['swapOf'];
+    _mark = swapOf is String ? VpnSessionMark(swapOf) : null;
+  }
+
   /// Null means the caller must replace the session with a stop and start.
   static Future<_SessionChange?> _trySessionChange({
     required String engine,
+    required VpnSessionMark? inPlaceOf,
     required bool proxy,
     required _TunnelSpec wanted,
     required Future<int> Function(String id) ask,
@@ -2027,14 +2129,23 @@ class GlitchVpnCore {
         (_isAndroid && !features.contains('androidSessionGuard'))) {
       return null;
     }
+    if (inPlaceOf != null) {
+      if (_sessionInService && !await _isWindowsCoreServiceAvailable()) {
+        return null;
+      }
+      _checkStillRuns(inPlaceOf);
+    }
     _giveUpReplaceIfDisconnectAsked();
     final id = base64Url.encode(
       List.generate(15, (_) => _swapRandom.nextInt(256)),
     );
     if (_isAndroid && !await _armSessionGuard(id, wanted)) return null;
-    if (_disconnectsAsked != 0) {
-      unawaited(_dropSessionGuard(id));
+    try {
+      if (inPlaceOf != null) _checkStillRuns(inPlaceOf);
       _giveUpReplaceIfDisconnectAsked();
+    } catch (_) {
+      unawaited(_dropSessionGuard(id));
+      rethrow;
     }
     final change = _SessionChange(id, engine);
     _sessionChangeStopped = false;
@@ -2045,6 +2156,7 @@ class GlitchVpnCore {
     } catch (_) {
       _sessionChanges.remove(id);
       unawaited(_dropSessionGuard(id));
+      if (inPlaceOf != null) throw _swapNotPossible();
       rethrow;
     }
     final accepted =
@@ -2055,14 +2167,18 @@ class GlitchVpnCore {
       _unansweredChange = null;
       _latestChangeId = id;
     }
-    if (change.done.isCompleted) return change;
+    // An end of the session meanwhile completes a change the core never took.
+    final neverTaken = inPlaceOf != null && !accepted;
+    if (change.done.isCompleted && !neverTaken) return change;
     if (accepted) {
       change.serviceUnanswered = result == GlitchVpnCoreFfi.serviceUnavailable;
       return change;
     }
     _sessionChanges.remove(id);
     unawaited(_dropSessionGuard(id));
-    if (result == GlitchVpnCoreFfi.sessionChangeReplace) return null;
+    if (result == GlitchVpnCoreFfi.sessionChangeReplace || inPlaceOf != null) {
+      return null;
+    }
     throw PlatformException(
       code: '${engine.toUpperCase()}_START_FAILED',
       message: 'EngineStart($engine)=$result',
@@ -2266,8 +2382,7 @@ class GlitchVpnCore {
     }
     if (_sessionChangeStopped ||
         !_sessionHeld ||
-        event.instance == _retiredInstance ||
-        (_swapInstance != null && event.instance != _swapInstance)) {
+        _isOfAnotherCore(event.instance)) {
       return;
     }
     final requestedChange = _sessionChanges[event.id];
@@ -2290,6 +2405,11 @@ class GlitchVpnCore {
           !_replacing &&
           !_startAsked) {
         _requestSessionReplay();
+      }
+      // Another isolate's change. Its opening keeps its revision in a replay.
+      if (!opening && terminal == null && event.revision > _swapRevision) {
+        _swapInstance = event.instance;
+        _swapRevision = event.revision;
       }
       return;
     }
@@ -2372,8 +2492,7 @@ class GlitchVpnCore {
       }
       return;
     }
-    if (snapshot.instance == _retiredInstance ||
-        (_swapInstance != null && _swapInstance != snapshot.instance) ||
+    if (_isOfAnotherCore(snapshot.instance) ||
         snapshot.revision < _swapRevision) {
       return;
     }
@@ -2489,6 +2608,13 @@ class GlitchVpnCore {
   /// the call throws `SWAP_FAILED`. If recovery fails, both sessions end.
   /// With no session running it is a plain connect.
   ///
+  /// [inPlaceOf], which needs [replace], is the [sessionMark] of the session to
+  /// change. The change is then made under that session's standing tunnel or not
+  /// at all: `SWAP_NOT_POSSIBLE`. The call never starts a session that is not
+  /// running, never stops one to start the next and never asks for
+  /// administrator rights, and what it refuses before the core has taken the
+  /// change sends no status. Meant for a change nobody pressed for.
+  ///
   /// Throws [PlatformException] when the start is refused, and every refusal
   /// except `BUSY`, `SYSTEM_START_CANCELLED`, `REPLACE_CANCELLED` and one that
   /// leaves a running session as it is sets [onStatusChanged] to error.
@@ -2518,6 +2644,14 @@ class GlitchVpnCore {
   ///   new session was asked to start, or while a change under the standing
   ///   tunnel was still open. Both sessions are over and the status is
   ///   `disconnected`.
+  /// - `SWAP_NOT_POSSIBLE`: only with [inPlaceOf], before the core has taken
+  ///   the change. Another session runs or none does, [disconnect] was called,
+  ///   another change is open, either session is a proxy, the core cannot change
+  ///   this one in place or could not be asked, Android's interface would be
+  ///   another or its system start was cancelled, or the Windows service that
+  ///   has the session does not run. A running session goes on as it is. It
+  ///   stands in for `SYSTEM_START_CANCELLED`, `XRAY_START_FAILED` and
+  ///   `MIHOMO_START_FAILED`; only a refused argument keeps its own code.
   /// - `SWAP_FAILED`: the new engine did not start. The old session is still
   ///   up, the status stays `connected`, and the message uses the core's text
   ///   when it was reported.
@@ -2600,14 +2734,34 @@ class GlitchVpnCore {
     // or throws SERVICE_NOT_RUNNING.
     bool allowElevation = true,
     bool replace = false,
+    VpnSessionMark? inPlaceOf,
   }) async {
+    if (inPlaceOf != null) {
+      if (!replace) {
+        throw ArgumentError.value(inPlaceOf, 'inPlaceOf', 'needs replace');
+      }
+      if (proxyPort != null) throw _swapNotPossible();
+      _checkStillRuns(inPlaceOf);
+    }
+    PlatformException refuseStart(String code, String reason) =>
+        inPlaceOf == null
+        ? _refuseStart(code, reason)
+        : PlatformException(code: code, message: reason);
+
     final ticket = await _runStart(() async {
-      await _checkSystemStart();
+      try {
+        await _checkSystemStart();
+      } catch (_) {
+        if (inPlaceOf != null) throw _swapNotPossible();
+        rethrow;
+      }
+      // Before the wait for a stop in progress, which is no wait of this call.
+      if (inPlaceOf != null) _checkStillRuns(inPlaceOf);
       await awaitStopReported();
       if (_isAndroid &&
           proxyPort != null &&
           (proxyPort < 1 || proxyPort > 65535)) {
-        throw _refuseStart(
+        throw refuseStart(
           'INVALID_PROXY_PORT',
           'Proxy port must be in 1–65535',
         );
@@ -2617,7 +2771,7 @@ class GlitchVpnCore {
           proxyPort != null &&
           _sessionHeld &&
           await _ch.invokeMethod<bool>('proxyMayReplace') == false) {
-        throw _refuseStart(
+        throw refuseStart(
           'ALWAYS_ON_REQUIRES_VPN',
           'Android always-on requires a VPN tunnel',
         );
@@ -2625,7 +2779,7 @@ class GlitchVpnCore {
 
       final engines = await engineIds();
       if (engines.isNotEmpty && !engines.contains(engine.name)) {
-        throw _refuseStart(
+        throw refuseStart(
           'ENGINE_NOT_IN_BUILD',
           'Engine "${engine.name}" is not in this build (available: ${engines.join(', ')})',
         );
@@ -2633,7 +2787,7 @@ class GlitchVpnCore {
 
       if (balancerStrategy.isNotEmpty &&
           !balancerStrategiesFor(engine).contains(balancerStrategy)) {
-        throw _refuseStart(
+        throw refuseStart(
           'UNSUPPORTED_STRATEGY',
           'Balancer "$balancerStrategy" not supported by ${engine.name}',
         );
@@ -2641,10 +2795,10 @@ class GlitchVpnCore {
 
       final routingError = routing?.validationError();
       if (routingError != null) {
-        throw _refuseStart('INVALID_ROUTING', routingError);
+        throw refuseStart('INVALID_ROUTING', routingError);
       }
       if ((routing?.usesTargets ?? false) && !await routeTargetsSupported()) {
-        throw _refuseStart(
+        throw refuseStart(
           'ROUTE_TARGETS_NOT_IN_BUILD',
           'This core build does not carry named route targets',
         );
@@ -2653,7 +2807,7 @@ class GlitchVpnCore {
       final effectiveDomainStrategy = domainStrategy.trim();
       if (effectiveDomainStrategy.isNotEmpty &&
           !domainStrategiesFor(engine).contains(effectiveDomainStrategy)) {
-        throw _refuseStart(
+        throw refuseStart(
           'UNSUPPORTED_DOMAIN_STRATEGY',
           'domainStrategy "$domainStrategy" not supported by ${engine.name}',
         );
@@ -2665,13 +2819,14 @@ class GlitchVpnCore {
       final effectiveGeoAssetsDir = geoAssetsDir.trim();
       if (effectiveGeoAssetsDir.isNotEmpty &&
           !debugIsAbsolutePath(effectiveGeoAssetsDir)) {
-        throw _refuseStart(
+        throw refuseStart(
           'RELATIVE_GEO_PATH',
           'geoAssetsDir "$geoAssetsDir" must be an absolute path',
         );
       }
 
       // After the checks, whose waits a session can end in.
+      if (inPlaceOf != null) _checkStillRuns(inPlaceOf);
       final currentStatus = VpnStatusChannel.instance.value.status;
 
       if (currentStatus == VpnStatus.disconnecting ||
@@ -2691,6 +2846,7 @@ class GlitchVpnCore {
       } else if (currentStatus != VpnStatus.disconnected && replace) {
         final changing = await _trySessionChange(
           engine: engine.name,
+          inPlaceOf: inPlaceOf,
           proxy: proxyPort != null,
           wanted: _tunnelSpec(
             disableIPv6: routing?.disableIPv6 ?? false,
@@ -2728,9 +2884,11 @@ class GlitchVpnCore {
             fingerprint: fingerprint,
             resolveExternalIp: resolveExternalIp,
             allowElevation: allowElevation,
+            inPlaceOf: inPlaceOf,
           ),
         );
         if (changing != null) return changing;
+        if (inPlaceOf != null) throw _swapNotPossible();
         _giveUpReplaceIfDisconnectAsked();
         await _stopReplacedEngine();
       } else if (currentStatus != VpnStatus.disconnected) {
@@ -2740,6 +2898,9 @@ class GlitchVpnCore {
           message: 'connect() while ${currentStatus.name}',
         );
       }
+
+      // Whatever led here, from now on it is a start.
+      if (inPlaceOf != null) throw _swapNotPossible();
 
       _activeProxyUser = '';
       _activeProxyPass = '';
@@ -3035,15 +3196,24 @@ class GlitchVpnCore {
     }
   }
 
-  static Future<void> _claimSessionHost({
-    required bool proxyMode,
-    required bool allowElevation,
-  }) async {
+  static void _setSessionHost({required bool proxyMode}) {
     if (_coreUsesService && _proxySession != proxyMode) {
       _swapInstance = null;
       _swapRevision = -1;
     }
     _proxySession = proxyMode;
+  }
+
+  // A session met with none of this isolate's own running is another's.
+  static void _letEndedProxyGo() {
+    if (_activeTunnel == null && !_starting) _setSessionHost(proxyMode: false);
+  }
+
+  static Future<void> _claimSessionHost({
+    required bool proxyMode,
+    required bool allowElevation,
+  }) async {
+    _setSessionHost(proxyMode: proxyMode);
     if (proxyMode) return;
     if (allowElevation || !_isWindows) {
       if (!await ensureAdmin()) throw _refuseNotElevated();
@@ -3228,6 +3398,7 @@ class GlitchVpnCore {
     required String fingerprint,
     required bool resolveExternalIp,
     required bool allowElevation,
+    required VpnSessionMark? inPlaceOf,
   }) async {
     switch (engine) {
       case VpnEngine.xray:
@@ -3260,6 +3431,7 @@ class GlitchVpnCore {
           resolveExternalIp: resolveExternalIp,
           allowElevation: allowElevation,
           swapId: id,
+          inPlaceOf: inPlaceOf,
         ))!;
       case VpnEngine.mihomo:
         return (await _connectMihomoCore(
@@ -3288,6 +3460,7 @@ class GlitchVpnCore {
           resolveExternalIp: resolveExternalIp,
           allowElevation: allowElevation,
           swapId: id,
+          inPlaceOf: inPlaceOf,
         ))!;
     }
   }
@@ -3321,15 +3494,20 @@ class GlitchVpnCore {
     bool resolveExternalIp = true,
     bool allowElevation = true,
     String? swapId,
+    VpnSessionMark? inPlaceOf,
   }) async {
     final changeSession = swapId != null;
-    await initialize();
     // Proxy mode exposes a loopback SOCKS - no TUN, so no admin/prepareTunnel.
     final proxyMode = proxyPort != null;
-    await _claimSessionHost(
-      proxyMode: proxyMode,
-      allowElevation: allowElevation,
-    );
+    // The session that stands has both already, and claiming its host can ask
+    // for administrator rights or end it.
+    if (inPlaceOf == null) {
+      await initialize();
+      await _claimSessionHost(
+        proxyMode: proxyMode,
+        allowElevation: allowElevation,
+      );
+    }
 
     final effectiveDns = (dnsAddress ?? _config.dnsAddress).trim();
     final effectiveLog = logLevel ?? _config.logLevel;
@@ -3388,6 +3566,7 @@ class GlitchVpnCore {
     if (swapId != null) {
       opts['swap'] = '1';
       opts['swapId'] = swapId;
+      if (inPlaceOf != null) opts['swapOf'] = inPlaceOf.value;
     }
 
     // Last before the start: a step that throws here leaves no interface up.
@@ -3457,15 +3636,20 @@ class GlitchVpnCore {
     bool resolveExternalIp = true,
     bool allowElevation = true,
     String? swapId,
+    VpnSessionMark? inPlaceOf,
   }) async {
     final changeSession = swapId != null;
-    await initialize();
     // Proxy mode exposes a loopback mixed inbound - no TUN, so no admin/prepareTunnel.
     final proxyMode = proxyPort != null;
-    await _claimSessionHost(
-      proxyMode: proxyMode,
-      allowElevation: allowElevation,
-    );
+    // The session that stands has both already, and claiming its host can ask
+    // for administrator rights or end it.
+    if (inPlaceOf == null) {
+      await initialize();
+      await _claimSessionHost(
+        proxyMode: proxyMode,
+        allowElevation: allowElevation,
+      );
+    }
 
     final effectiveDns = (dnsAddress ?? _config.dnsAddress).trim();
     final effectiveLog = logLevel ?? _config.logLevel;
@@ -3521,6 +3705,7 @@ class GlitchVpnCore {
     if (swapId != null) {
       opts['swap'] = '1';
       opts['swapId'] = swapId;
+      if (inPlaceOf != null) opts['swapOf'] = inPlaceOf.value;
     }
 
     // Last before the start: a step that throws here leaves no interface up.
@@ -3845,12 +4030,28 @@ class GlitchVpnCore {
     GlitchVpnCoreFfiEventCode.ipEvent,
   };
 
+  // The mark's ends that the status can miss.
+  static const _unmarkingEvents = {
+    ..._startEvents,
+    GlitchVpnCoreFfiEventCode.engineError,
+    GlitchVpnCoreFfiEventCode.serviceGone,
+  };
+
   // How the core ends its `disconnected` when a stop did not wait for its TUN
   // to close.
   static const _tunStillOpen = ': TUN still open';
 
   static Future<void> _onCoreEvent(int code, Object? msg) async {
     final ev = GlitchVpnCoreFfiEventCode.fromCode(code);
+    if (_unmarkingEvents.contains(ev)) _forgetMark();
+    await _applyCoreEvent(ev, msg);
+    _markListenable.update();
+  }
+
+  static Future<void> _applyCoreEvent(
+    GlitchVpnCoreFfiEventCode ev,
+    Object? msg,
+  ) async {
     // Events of the ended process can still be on their way. One that says
     // connected may also be a live session's, so the service is asked.
     if (_serviceStopped && _sessionEvents.contains(ev)) {
@@ -4015,11 +4216,17 @@ class GlitchVpnCore {
         break;
       case GlitchVpnCoreFfiEventCode.sessionSwap:
         final change = VpnSessionChange.tryParse(msg?.toString() ?? '');
-        if (change != null) await _applySessionChange(change);
+        if (change != null) {
+          _hearMark(msg as String, change.instance, change.revision);
+          await _applySessionChange(change);
+        }
         break;
       case GlitchVpnCoreFfiEventCode.sessionSnapshot:
         final snapshot = _SessionSnapshot.tryParse(msg?.toString() ?? '');
-        if (snapshot != null) await _applySessionSnapshot(snapshot);
+        if (snapshot != null) {
+          _hearMark(msg as String, snapshot.instance, snapshot.revision);
+          await _applySessionSnapshot(snapshot);
+        }
         break;
       case GlitchVpnCoreFfiEventCode.statsError:
       case GlitchVpnCoreFfiEventCode.logEvent:
@@ -4102,10 +4309,15 @@ class GlitchVpnCore {
     if (cached != null) return cached;
     var read = (engines: const <String>{}, features: const <String>{});
     try {
-      final json =
-          await (debugCapabilitiesJsonProvider?.call() ??
-              getCapabilitiesJson());
-      read = _parseCapabilities(json);
+      final provider = debugCapabilitiesJsonProvider;
+      // Again, initialize would send the status of what runs by now, which a
+      // refused inPlaceOf must not.
+      if (provider == null) await (_ffiInitialization ?? initialize());
+      read = _parseCapabilities(
+        provider == null
+            ? GlitchVpnCoreFfi.instance.coreCapabilitiesJson()
+            : await provider(),
+      );
     } catch (_) {
       // empty; engines read as "unknown", features as "not supported"
     }

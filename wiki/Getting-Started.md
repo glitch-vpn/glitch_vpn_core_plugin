@@ -70,7 +70,8 @@ which server won.
 
 `connect()` throws a `PlatformException` when the start is refused, and its
 `code` says why; the method lists them all. `BUSY` leaves the session in
-progress and its status alone, as does a replace refused before it begins, and
+progress and its status alone, as does a replace refused before it begins.
+[`inPlaceOf`](#only-in-place) sends no status with its refusals.
 `REPLACE_CANCELLED` is a disconnect
 ([Replacing a session](#replacing-a-session)). Every other refusal also sets `onStatusChanged`
 to error: for the plugin's own checks (`ENGINE_NOT_IN_BUILD`,
@@ -169,6 +170,9 @@ The plugin's own checks of the arguments come first, and on Android whether
 always-on allows a proxy. A refusal there throws its code and changes nothing:
 the running session goes on, and no status is sent.
 
+With `inPlaceOf`, a change that cannot be made under the standing tunnel is
+refused at this point instead ([Only in place](#only-in-place)).
+
 When the change is not under the standing tunnel, the order is the one below,
 all of it under the lock that serialises connects and disconnects. The status
 goes `connected` to `connecting` to `connected`, never through `disconnected`,
@@ -207,6 +211,44 @@ status says `error`, once, and nothing is left running. `disconnect()` during a
 replace ends both sessions. Until step 4 the new engine is not started and
 `connect()` throws `REPLACE_CANCELLED` with the status `disconnected`; later,
 the new session is stopped like any other.
+
+#### Only in place
+
+```dart
+final mark = core.sessionMark;
+if (mark != null) {
+  await core.connect(engine: engine, config: config, notification: texts, replace: true, inPlaceOf: mark);
+}
+```
+
+For a change nobody pressed for, such as taking up routing that became ready
+while the session runs. The new session takes the place of the one `mark` names,
+under its standing tunnel, or the call throws `SWAP_NOT_POSSIBLE` and nothing
+happens. It never starts a session that is not running, never does the stop and
+start above and never asks for administrator rights. What it refuses before the
+core has taken the change sends no status.
+
+`sessionMark` names the running session. Each start, each switch and each return
+to the previous session gives it another. The core tells it just after
+`connected` (event 511) with no status to follow, so listen to
+`onSessionMarkChanged` or `sessionMarkListenable`. It is null while no session
+is connected or a change is open, for a proxy, and with a core or a Windows
+service that sends no `swapOf` in events 510 and 511. Take it when you decide that the running
+session should change, not just before the call: the core compares it with the
+session it runs, and refuses if another has begun since.
+
+`SWAP_NOT_POSSIBLE` also comes when `disconnect()` was called, another change is
+open, either session is a proxy, the core answers that the tunnel cannot stand
+or could not be asked, Android cannot bind a guard for the interface or has
+cancelled the system start that makes the call, or the Windows service that has
+the session does not run. It is the one code for all of these: only bad
+arguments keep their own.
+
+Once the core has taken the change, the call ends like any other change under
+the standing tunnel: `SWAP_FAILED` with the previous session running again,
+`SWAP_RESTORE_FAILED`, `SWAP_INTERFACE_CHANGED`, `SWAP_UNANSWERED`,
+`SWAP_SUPERSEDED` or `REPLACE_CANCELLED`. The session's connections are closed
+whether the new engine starts or not.
 
 #### Which changes keep the Android interface
 
