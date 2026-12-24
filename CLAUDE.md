@@ -288,6 +288,11 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   event is late: the core refuses that one, and the running session's 511
   replaces it. While a proxy of this process runs none is taken, since the
   Windows service can tell of a session of its own.
+- `openFetchPass` answers before the Windows service is asked. A refusal by the
+  service comes only as the SOCKS5 reply to the CONNECT, so `FetchPassReply`
+  mirrors the codes of the core's `ownTrafficReply`, and the texts it matches
+  in `{"error"}` are the core's own. Its login and host stay out of errors and
+  logs.
 - Unit tests never load the native library; anything end-to-end lives in the
   core repo's `internal/smoke`.
 

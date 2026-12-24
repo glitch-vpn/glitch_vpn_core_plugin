@@ -81,7 +81,8 @@ static VpnConnEvent? tryParse(String json) {
 A model that is a handle to something the core holds (`LinkRelay`) keeps its
 secret out of `toString`, exposes it through a named getter, and closes through
 the facade (`close()` calls `GlitchVpnCore.closeLinkRelay`); the facade call is
-the one that guards the core's capability.
+the one that guards the core's capability. `FetchPass` has no `close()`: it ends
+with the socket of its one connection.
 
 A value the plugin sends to the platform rather than parses (the
 notification's `VpnByteUnits` inside `VpnNotificationTexts`) is a const class

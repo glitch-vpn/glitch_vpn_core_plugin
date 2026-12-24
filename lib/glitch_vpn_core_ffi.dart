@@ -303,6 +303,11 @@ class GlitchVpnCoreFfi {
     () => _callJsonExportSync('OpenLinkRelay', requestJson, '{}'),
   );
 
+  // Asks Windows for the state of the service - keep off the UI isolate.
+  static Future<String> openFetchPass(String requestJson) => Isolate.run(
+    () => _callJsonExportSync('OpenFetchPass', requestJson, '{}'),
+  );
+
   // Returns once the relay's connections have ended - keep off the UI isolate.
   static Future<void> closeLinkRelay(String id) =>
       Isolate.run(() => _closeLinkRelaySync(id));

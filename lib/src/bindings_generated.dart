@@ -119,6 +119,21 @@ class GlitchCoreBindings {
   late final _CloseLinkRelay =
       _CloseLinkRelayPtr.asFunction<void Function(ffi.Pointer<ffi.Char>)>();
 
+  ffi.Pointer<ffi.Char> OpenFetchPass(ffi.Pointer<ffi.Char> cRequestJSON) {
+    return _OpenFetchPass(cRequestJSON);
+  }
+
+  late final _OpenFetchPassPtr =
+      _lookup<
+        ffi.NativeFunction<
+          ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)
+        >
+      >('OpenFetchPass');
+  late final _OpenFetchPass =
+      _OpenFetchPassPtr.asFunction<
+        ffi.Pointer<ffi.Char> Function(ffi.Pointer<ffi.Char>)
+      >();
+
   int EngineStart(
     ffi.Pointer<ffi.Char> cEngineID,
     ffi.Pointer<ffi.Char> cRequestJSON,

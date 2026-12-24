@@ -4451,15 +4451,25 @@ class GlitchVpnCore {
   @visibleForTesting
   static Future<int> Function(String requestJson)? debugSetTrafficBlock;
 
+  /// Whether the core opens [openFetchPass]. False for an older core and off
+  /// Windows. An installed service older than the core's library is not seen
+  /// here: a pass through it ends with [FetchPassReply.noService]. Like
+  /// [linkRelaySupported], it does not initialize the core.
+  static Future<bool> fetchPassSupported() =>
+      _hasFeatureWithoutSession('fetchPass');
+
   /// Whether the core opens [openLinkRelay]; false for a core without the
   /// export. Read without the session path [getCapabilitiesJson] takes, so it
   /// is safe in an isolate other than the one holding the connection.
-  static Future<bool> linkRelaySupported() async {
+  static Future<bool> linkRelaySupported() =>
+      _hasFeatureWithoutSession('linkRelay');
+
+  static Future<bool> _hasFeatureWithoutSession(String feature) async {
     try {
       final json =
           await (debugCapabilitiesJsonProvider?.call() ??
               Future.sync(GlitchVpnCoreFfi.readCapabilitiesJson));
-      return _parseCapabilities(json).features.contains('linkRelay');
+      return _parseCapabilities(json).features.contains(feature);
     } catch (_) {
       return false;
     }
@@ -4709,6 +4719,69 @@ class GlitchVpnCore {
     if (id.isEmpty || !await linkRelaySupported()) return;
     await (debugCloseLinkRelayProvider?.call(id) ??
         GlitchVpnCoreFfi.closeLinkRelay(id));
+  }
+
+  /// Answers the fetch pass request instead of the native library when set, so
+  /// the answer parsing is testable without it.
+  @visibleForTesting
+  static Future<String> Function(String requestJson)?
+  debugOpenFetchPassJsonProvider;
+
+  /// Opens a loopback SOCKS5 listener for one TCP connection to [host] and
+  /// [port], which the Windows service opens outside the tunnel while its
+  /// traffic block stands. [host] is a name or an address, an IPv6 one without
+  /// brackets, and the CONNECT has to name the same.
+  ///
+  /// Call [initialize] first: it settles whether the service is used.
+  ///
+  /// The listener lives 10 seconds and the first client with the login takes
+  /// it. A client has 2 seconds from connecting to send the greeting, the
+  /// login and the CONNECT. Whether the block and the session allow the pass is
+  /// decided only at the CONNECT, and its reply says so ([FetchPassReply]).
+  /// Send nothing before that reply: an early byte ends the pass. Closing the
+  /// socket ends it too, and there is no other close. A connection lasts
+  /// 2 minutes at most, and one the service ends looks like one the host
+  /// closed.
+  ///
+  /// Throws [PlatformException] `FETCH_PASS_UNSUPPORTED` for a core without
+  /// passes, `FETCH_PASS_NO_SERVICE` when the service does not run or is not
+  /// used, `FETCH_PASS_BAD_REQUEST` for a host or a port the core cannot take,
+  /// and `FETCH_PASS_FAILED` otherwise.
+  static Future<FetchPass> openFetchPass(String host, int port) async {
+    if (!await fetchPassSupported()) {
+      throw PlatformException(
+        code: 'FETCH_PASS_UNSUPPORTED',
+        message: 'This core build does not open fetch passes',
+      );
+    }
+    final request = jsonEncode({'host': host, 'port': port});
+    final raw =
+        await (debugOpenFetchPassJsonProvider?.call(request) ??
+            GlitchVpnCoreFfi.openFetchPass(request));
+    final pass = FetchPass.tryParse(raw);
+    if (pass != null) return pass;
+
+    Object? decoded;
+    try {
+      decoded = jsonDecode(raw);
+    } catch (_) {}
+    // The core's own text stays out: it could name the host or the login.
+    final (code, message) = switch (decoded is Map ? decoded['error'] : null) {
+      'unsupported' => (
+        'FETCH_PASS_UNSUPPORTED',
+        'This core build does not open fetch passes',
+      ),
+      'pathUnavailable' => (
+        'FETCH_PASS_NO_SERVICE',
+        'The Windows service is not running or not used',
+      ),
+      'the request needs a host and a port' => (
+        'FETCH_PASS_BAD_REQUEST',
+        'The core cannot use this host or port',
+      ),
+      _ => ('FETCH_PASS_FAILED', 'The core did not open the fetch pass'),
+    };
+    throw PlatformException(code: code, message: message);
   }
 
   /// Reads the versions JSON instead of the native library when set, so the
@@ -5166,6 +5239,92 @@ class LinkRelay {
 
   @override
   String toString() => 'LinkRelay($engine, $host:$port)';
+}
+
+/// A pass [GlitchVpnCore.openFetchPass] opened. The login is the pass's own,
+/// and [toString] leaves it out.
+class FetchPass {
+  /// The pass's own host: it listens on loopback only.
+  static const host = '127.0.0.1';
+
+  final int port;
+  final String user;
+  final String password;
+
+  const FetchPass({
+    required this.port,
+    required this.user,
+    required this.password,
+  });
+
+  /// Null unless `port` is a whole number from 1 to 65535 and `user` and `pass`
+  /// are strings that are not empty.
+  static FetchPass? tryParse(String json) {
+    try {
+      final m = jsonDecode(json);
+      if (m is! Map) return null;
+      final port = m['port'];
+      final user = m['user'];
+      final password = m['pass'];
+      if (port is! int || port < 1 || port > 65535) return null;
+      if (user is! String || user.isEmpty) return null;
+      if (password is! String || password.isEmpty) return null;
+      return FetchPass(port: port, user: user, password: password);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// `socks5://user:password@127.0.0.1:port`, with the login in it.
+  String get address => 'socks5://$user:$password@$host:$port';
+
+  @override
+  String toString() => 'FetchPass($host:$port)';
+}
+
+/// What the reply code to a [FetchPass]'s CONNECT means.
+enum FetchPassReply {
+  /// The connection to the host stands.
+  carried(0x00),
+
+  /// The CONNECT named another host or port than the pass, an invalid host or
+  /// port 0.
+  wrongTarget(0x01),
+
+  /// The machine has no network outside the tunnel.
+  offline(0x80),
+
+  /// The service is gone, did not answer, is older than passes or denied the
+  /// caller.
+  noService(0x81),
+
+  /// The service gives no pass now: the traffic block is off or waits to be
+  /// kept, a session starts, changes or has a link that is not known to be
+  /// down, or another pass is open.
+  refused(0x83),
+
+  /// The host has only addresses that are not public.
+  addressRejected(0x85),
+
+  /// The pass ended before the host answered: a start, a change of the block or
+  /// of the user, sleep, or a restart of the service.
+  ended(0x87),
+
+  /// The host has no address, or none of them answered.
+  unreachable(0x88),
+
+  /// A code this plugin does not name.
+  unknown(-1);
+
+  const FetchPassReply(this.code);
+  final int code;
+
+  static FetchPassReply fromCode(int code) {
+    for (final reply in values) {
+      if (reply.code == code) return reply;
+    }
+    return unknown;
+  }
 }
 
 /// Versions of the loaded core and its engines. A field is null for an engine
