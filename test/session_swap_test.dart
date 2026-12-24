@@ -5,6 +5,7 @@ import 'dart:ui' show PluginUtilities;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:glitch_vpn_core/glitch_vpn_core.dart';
+import 'package:glitch_vpn_core/vpn_geo_lists_channel.dart';
 import 'package:glitch_vpn_core/vpn_ip_channel.dart';
 import 'package:glitch_vpn_core/vpn_server_channel.dart';
 import 'package:glitch_vpn_core/vpn_session_change_channel.dart';
@@ -194,6 +195,7 @@ void main() {
     String? id,
     int? revision,
     String instance = 'core',
+    List<String>? leftOut,
   }) => jsonEncode({
     'id': id ?? device.starts.last['swapId'],
     'instance': instance,
@@ -203,6 +205,7 @@ void main() {
     'from': 'xray',
     'reason': ?reason,
     'text': ?text,
+    'leftOut': ?leftOut,
   });
 
   Future<void> snapshot({
@@ -211,6 +214,7 @@ void main() {
     String? last,
     int? revision,
     String instance = 'core',
+    List<String>? leftOut,
   }) => event(
     511,
     jsonEncode({
@@ -219,6 +223,7 @@ void main() {
       'engine': engine,
       if (open != null) 'open': jsonDecode(open),
       if (last != null) 'last': jsonDecode(last),
+      'leftOut': ?leftOut,
     }),
   );
 
@@ -436,6 +441,42 @@ void main() {
       await result;
     },
   );
+
+  test('the lists a session goes without follow the session', () async {
+    final lists = VpnGeoListsChannel.instance;
+    await sessionUp();
+    expect(lists.value, isNull);
+    await snapshot(leftOut: ['geosite:ads']);
+    expect(core.unreadGeoLists, {'geosite:ads'});
+
+    final changed = connect(replace: true);
+    await untilSwapAsked();
+    await event(510, change('switching'));
+    expect(lists.value, {'geosite:ads'});
+    await event(510, change('switched', leftOut: []));
+    await changed;
+    expect(lists.value, isEmpty);
+
+    final refusedChange = expectLater(
+      connect(replace: true),
+      refused('SWAP_FAILED'),
+    );
+    await untilSwapAsked(2);
+    await event(510, change('switching'));
+    await event(
+      510,
+      change('failed', reason: 'start', text: 'no', leftOut: ['geoip:cn']),
+    );
+    await refusedChange;
+    expect(lists.value, {'geoip:cn'});
+
+    // A core that does not say leaves the word of the session before it.
+    await snapshot();
+    expect(lists.value, {'geoip:cn'});
+
+    await event(502, 'over');
+    expect(lists.value, isNull);
+  });
 
   test(
     'a timed-out change cannot end a new request for the same engine',

@@ -220,6 +220,7 @@ void main() {
     String geoAssetsDir = '',
     int? proxyPort,
     VpnSessionMark? of,
+    Set<String>? mayLack,
   }) => core.connect(
     engine: engine,
     config: _link,
@@ -228,6 +229,7 @@ void main() {
     proxyPort: proxyPort,
     replace: true,
     inPlaceOf: of ?? mark,
+    mayLack: mayLack,
   );
 
   Future<void> snapshot({
@@ -283,7 +285,8 @@ void main() {
       'engine': asked['engine'],
       'from': 'xray',
       'reason': ?reason,
-      if (phase == 'switched' || reason == 'start') 'swapOf': ?device.swapOf,
+      if (phase == 'switched' || reason == 'start' || reason == 'rules')
+        'swapOf': ?device.swapOf,
     };
   }
 
@@ -314,6 +317,81 @@ void main() {
       expect(device.calls, isNot(contains(call)));
     }
   }
+
+  group('a change that may lack only the lists it names', () {
+    const lists = {'geosite:ads', 'geoip:cn'};
+
+    test('hands them to the core, and any other change none', () async {
+      device.capabilities = _swapCapable.replaceFirst(
+        '"sessionSwapId"',
+        '"sessionSwapId","sessionSwapMayLack"',
+      );
+      await sessionUp();
+      for (final (mayLack, sent) in [
+        (lists, 'geosite:ads,geoip:cn'),
+        (const <String>{}, ''),
+        (null, null),
+      ]) {
+        device.starts.clear();
+        final changing = changeInPlace(of: core.sessionMark, mayLack: mayLack);
+        await untilAsked();
+        expect(device.starts.single['swapMayLack'], sent);
+        await swapEvent('switching');
+        await swapEvent('switched');
+        await changing;
+      }
+    });
+
+    test(
+      'leaves the session where the core says it would lose rules',
+      () async {
+        device.capabilities = _swapCapable.replaceFirst(
+          '"sessionSwapId"',
+          '"sessionSwapId","sessionSwapMayLack"',
+        );
+        await sessionUp();
+        final changing = expectLater(
+          changeInPlace(mayLack: lists),
+          refused('SWAP_LOSES_RULES'),
+        );
+        await untilAsked();
+        await swapEvent('switching');
+        await swapEvent('failed', reason: 'rules');
+        await changing;
+        expect(statuses.toSet(), {VpnStatus.connected});
+        expect(device.calls, isNot(contains('EngineStop')));
+      },
+    );
+
+    test(
+      'is not made of a proxy, nor by a core that would not heed them',
+      () async {
+        await sessionUp();
+        await expectLater(changeInPlace(mayLack: lists), notPossible);
+        await expectLater(
+          changeInPlace(mayLack: lists, proxyPort: 1080),
+          notPossible,
+        );
+        expect(device.starts, isEmpty);
+        expectUntouched();
+      },
+    );
+
+    test('needs the session it is for', () async {
+      await sessionUp();
+      await expectLater(
+        core.connect(
+          engine: VpnEngine.xray,
+          config: _link,
+          notification: _texts,
+          replace: true,
+          mayLack: lists,
+        ),
+        throwsArgumentError,
+      );
+      expectUntouched();
+    });
+  });
 
   for (final engine in VpnEngine.values) {
     test('a ${engine.name} session takes the running one\'s place', () async {
