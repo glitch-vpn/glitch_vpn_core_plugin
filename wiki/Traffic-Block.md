@@ -65,6 +65,61 @@ The replace goes on when the service cannot hold the traffic: an older core, a
 service that needs a restart, filters that were refused. A debug build, which
 runs the core in-process, and a replace of a proxy session ask for nothing.
 
+## One connection past the block
+
+`openFetchPass(host, port)` lets one TCP connection to a public host out while
+the block stands and no tunnel works, for a download the user has just allowed.
+No filter changes, nothing is stored, and no 601 comes.
+`fetchPassSupported()` says whether the core has the call.
+
+```dart
+final pass = await GlitchVpnCore.openFetchPass('example.com', 443);
+// Connect to FetchPass.host:pass.port as a SOCKS5 client with pass.user and
+// pass.password, and CONNECT to the same host and port.
+final reply = FetchPassReply.fromCode(replyCode); // the second byte
+```
+
+The pass is a SOCKS5 listener on `127.0.0.1` with a login of its own.
+`pass.address` is `socks5://user:password@127.0.0.1:port`, so keep it out of
+logs (`toString` leaves the login out). It lives 10 seconds, and the first
+client with the login takes it. A client has 2 seconds from connecting to send
+the greeting, the login and the CONNECT. Call `initialize()` first: it settles
+whether the service is used. Pass an IPv6 address without brackets. Send
+nothing before the reply to the CONNECT: an early byte ends the pass.
+
+Close the socket to end the pass. There is no other close. The service ends it
+at a connect, a change of session, any `setTrafficBlock`, another active user,
+sleep and after 2 minutes. That looks the same as a host that hung up, so check
+that the download is whole. One pass is open at a time.
+
+It is a plain TCP stream outside the tunnel: the host sees the real IP address,
+and the network sees the host. The service does not know what it carries or
+whether the user allowed it. That is for the app to hold to.
+
+A pass that does not open throws a `PlatformException`:
+
+* `FETCH_PASS_UNSUPPORTED` — not Windows, or a core without the call.
+* `FETCH_PASS_NO_SERVICE` — the service does not run, or the app runs the core
+  in-process, as a debug build does.
+* `FETCH_PASS_BAD_REQUEST` — the host or the port cannot be used.
+* `FETCH_PASS_FAILED` — anything else.
+
+Whether the service allows the pass is known only from the reply to the CONNECT,
+within about 12 seconds. `FetchPassReply` names it:
+
+* `carried` (0x00) — the connection stands.
+* `wrongTarget` (0x01) — the CONNECT named another host or port, an
+  invalid host or port 0.
+* `offline` (0x80) — there is no network outside the tunnel.
+* `noService` (0x81) — the service is gone, silent, older than this call, or it
+  denied the caller.
+* `refused` (0x83) — the block is off or waits to be kept, a session starts,
+  changes or may still carry traffic, or another pass is open.
+* `addressRejected` (0x85) — the host has only addresses that are not public.
+* `ended` (0x87) — the pass ended before the host answered.
+* `unreachable` (0x88) — the host has no address, or none answered.
+* `unknown` — a code outside this list.
+
 ## Event 601
 
 `onTrafficBlockChanged`, `trafficBlockListenable` and `trafficBlock` carry

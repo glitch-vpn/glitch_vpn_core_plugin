@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -16,7 +15,9 @@ import 'package:glitch_vpn_core/vpn_server_channel.dart';
 import 'package:glitch_vpn_core/vpn_ip_channel.dart';
 import 'package:glitch_vpn_core/vpn_session_change_channel.dart';
 
+import 'fetch_pass_card.dart';
 import 'hotspot_card.dart';
+import 'socks_get.dart';
 import 'traffic_block_card.dart';
 
 void main() {
@@ -761,7 +762,13 @@ class _CoreTestPageState extends State<CoreTestPage> {
     });
     String result;
     try {
-      result = await _socksGet(relay, url);
+      result = await socksGet(
+        port: relay.port,
+        user: relay.user,
+        password: relay.password,
+        url: url,
+        describeRefusal: (code) => 'code $code',
+      );
     } catch (e) {
       result = 'error: $e';
     }
@@ -783,65 +790,6 @@ class _CoreTestPageState extends State<CoreTestPage> {
       _relay = null;
       _relayResult = 'closed';
     });
-  }
-
-  /// A plain-HTTP GET through the relay, with the SOCKS5 greeting, login and
-  /// CONNECT sent ahead of the answers: the replies come back in order.
-  Future<String> _socksGet(LinkRelay relay, Uri url) async {
-    if (url.scheme != 'http') return 'http URLs only';
-    final socket = await Socket.connect(
-      LinkRelay.host,
-      relay.port,
-      timeout: const Duration(seconds: 5),
-    );
-    try {
-      final userBytes = utf8.encode(relay.user);
-      final passwordBytes = utf8.encode(relay.password);
-      final hostBytes = utf8.encode(url.host);
-      final port = url.hasPort ? url.port : 80;
-      socket.add([5, 1, 2]);
-      socket.add([
-        1,
-        userBytes.length,
-        ...userBytes,
-        passwordBytes.length,
-        ...passwordBytes,
-      ]);
-      socket.add([
-        5,
-        1,
-        0,
-        3,
-        hostBytes.length,
-        ...hostBytes,
-        port >> 8,
-        port & 0xff,
-      ]);
-      final target = url.hasQuery ? '${url.path}?${url.query}' : url.path;
-      socket.write(
-        'GET ${target.isEmpty ? '/' : target} HTTP/1.0\r\n'
-        'Host: ${url.host}\r\n\r\n',
-      );
-
-      final received = BytesBuilder(copy: false);
-      await socket.forEach(received.add).timeout(const Duration(seconds: 20));
-      final reply = received.takeBytes();
-      if (reply.length < 14 ||
-          reply[0] != 5 ||
-          reply[1] != 2 ||
-          reply[3] != 0) {
-        return 'the relay refused the login (${reply.length} bytes)';
-      }
-      if (reply[5] != 0) {
-        return 'the relay could not connect (code ${reply[5]})';
-      }
-      final httpResponse = utf8.decode(reply.sublist(14), allowMalformed: true);
-      return httpResponse.length > 600
-          ? '${httpResponse.substring(0, 600)}...'
-          : httpResponse;
-    } finally {
-      socket.destroy();
-    }
   }
 
   @override
@@ -922,6 +870,8 @@ class _CoreTestPageState extends State<CoreTestPage> {
               if (Platform.isWindows) const HotspotCard(),
               if (Platform.isWindows) const SizedBox(height: 12),
               if (Platform.isWindows) const TrafficBlockCard(),
+              if (Platform.isWindows) const SizedBox(height: 12),
+              if (Platform.isWindows) const FetchPassCard(),
               const SizedBox(height: 12),
               FilledButton.icon(
                 onPressed: (s == VpnStatus.disconnecting)
