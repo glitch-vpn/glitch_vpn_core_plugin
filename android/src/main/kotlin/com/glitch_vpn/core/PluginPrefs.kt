@@ -2,6 +2,9 @@ package com.glitch_vpn.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.os.Build
+import android.os.Process
+import android.provider.Settings
 import android.util.Log
 
 /**
@@ -15,8 +18,7 @@ internal object PluginPrefs {
     private const val KEY_SYSTEM_START_HANDLE = "systemStartHandle"
     private const val KEY_DISCONNECT_PRESSED_HANDLE = "disconnectPressedHandle"
     private const val KEY_SESSION = "session"
-    // Nothing is stored for a session that was ended by hand.
-    private const val SESSION_WANTED = "wanted"
+    private const val SESSION_FILE = "glitch_vpn_core_session"
     private const val SESSION_RESTARTED = "restarted"
     private const val KEY_TEXTS_PREFIX = "notification."
 
@@ -47,39 +49,107 @@ internal object PluginPrefs {
         }.apply()
     }
 
-    /** A person or the system starts a session: Android may bring it back. */
-    @Synchronized
-    fun wantSession(ctx: Context) {
-        storeSession(ctx, SESSION_WANTED)
+    data class Owner(val pid: Int, val since: Long)
+
+    // Once the next process has seen the claim, only that process can use it.
+    // Android can still deliver its sticky start while exit history is being read.
+    private var pending: Owner? = null
+    private var opening = false
+    private var writtenHere = false
+
+    private fun session(ctx: Context) =
+        ctx.getSharedPreferences(SESSION_FILE, Context.MODE_PRIVATE).getString(KEY_SESSION, null)
+
+    private fun previousOwner(ctx: Context): Owner? {
+        val value = session(ctx) ?: return null
+        val parts = value.split(':').map { it.toLongOrNull() ?: return null }
+        if (parts.size != 3 || parts[0] <= 0 || parts[2] != bootCount(ctx)) return null
+        return Owner(parts[0].toInt(), parts[1])
     }
 
-    /** Somebody ends the session, or it was taken away: Android's restart is to stop. */
+    private fun bootCount(ctx: Context) =
+        Settings.Global.getInt(ctx.contentResolver, Settings.Global.BOOT_COUNT, 0).toLong()
+
+    // Establishing a tunnel can fail or race a revoke on the binder thread.
+    // Only arm a restart after the service holds what it was asked to open.
+    @Synchronized
+    fun openingSession() {
+        opening = true
+    }
+
+    @Synchronized
+    fun sessionHeld(ctx: Context) {
+        if (opening) wantSession(ctx)
+        opening = false
+    }
+
+    private fun wantSession(ctx: Context) {
+        storeSession(ctx, "${Process.myPid()}:${System.currentTimeMillis()}:${bootCount(ctx)}")
+    }
+
     @Synchronized
     fun forgetSession(ctx: Context) {
+        opening = false
         storeSession(ctx, null)
     }
 
     /**
-     * Whether a restart after the process died may connect. One may: the next
-     * has to wait for [keepRestartedSession]. False too when that could not be
-     * written, or a process that dies at every start would be restarted
-     * without end.
+     * Ends the claim with the service, unless it is another process's. Android
+     * can create the service in the process after a death only to stop it as
+     * idle, and [LeftoverServiceCheck] has yet to use that claim.
      */
     @Synchronized
-    fun takeRestart(ctx: Context): Boolean =
-        prefs(ctx).getString(KEY_SESSION, null) == SESSION_WANTED && storeSession(ctx, SESSION_RESTARTED)
+    fun serviceDestroyed(ctx: Context) {
+        opening = false
+        if (writtenHere && pending == null) storeSession(ctx, null)
+    }
+
+    @Synchronized
+    fun hasPreviousSession(ctx: Context) = !writtenHere && previousOwner(ctx) != null
+
+    @Synchronized
+    fun claimPreviousSession(ctx: Context): Owner? {
+        // The service can beat the provider to the record, or open a new one.
+        if (writtenHere) return null
+        val owner = previousOwner(ctx) ?: return null
+        if (!storeSession(ctx, null) || owner.pid == Process.myPid()) return null
+        pending = owner
+        return owner
+    }
+
+    @Synchronized
+    fun stillPending(owner: Owner) = pending === owner
+
+    @Synchronized
+    fun retire(owner: Owner) {
+        if (pending === owner) pending = null
+    }
+
+    @Synchronized
+    fun takeRestart(ctx: Context): Boolean {
+        val owner = pending ?: (if (writtenHere) null else previousOwner(ctx)) ?: return false
+        if (owner.pid == Process.myPid() || !diedWithinMinute(ctx, owner)) return false
+        return storeSession(ctx, SESSION_RESTARTED)
+    }
 
     /** The restarted session has lasted. One ended by hand meanwhile stays unwanted. */
     @Synchronized
     fun keepRestartedSession(ctx: Context) {
-        if (prefs(ctx).getString(KEY_SESSION, null) == SESSION_RESTARTED) storeSession(ctx, SESSION_WANTED)
+        if (session(ctx) == SESSION_RESTARTED) wantSession(ctx)
     }
 
-    // Not apply(): the process can die right after.
+    // A failed commit changes the in-memory value but can leave the old file
+    // intact. Unlink just the restart record, keeping handlers and texts.
     private fun storeSession(ctx: Context, value: String?): Boolean {
-        val stored = prefs(ctx).edit().putString(KEY_SESSION, value).commit()
-        if (!stored) Log.w(TAG, "Could not store the session as $value")
-        return stored
+        pending = null
+        writtenHere = true
+        val prefs = ctx.getSharedPreferences(SESSION_FILE, Context.MODE_PRIVATE)
+        if (prefs.edit().putString(KEY_SESSION, value).commit()) return true
+        Log.w(TAG, "Could not store the session")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N || !ctx.deleteSharedPreferences(SESSION_FILE)) {
+            if (!prefs.edit().putString(KEY_SESSION, null).commit()) Log.w(TAG, "Could not remove the session")
+        }
+        return false
     }
 
     fun notificationTexts(ctx: Context): NotificationTexts? {

@@ -1,6 +1,8 @@
 package com.glitch_vpn.core
 
 import android.app.ActivityManager
+import android.app.Application
+import android.app.ApplicationExitInfo
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ContentProvider
@@ -12,7 +14,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import androidx.core.content.ContextCompat
 
 /**
  * Whether the service is what a dead process left, its notification still up.
@@ -44,29 +48,116 @@ internal fun isServiceLeftBehind(
 internal fun isServiceNotification(id: Int, tag: String?, flags: Int): Boolean =
     id == GlitchVpnService.NOTIF_ID && tag == null && flags and Notification.FLAG_FOREGROUND_SERVICE != 0
 
+internal const val RESTART_DUE_MS = 60_000L
+
+/** Android lists a restart for up to 11 seconds before it makes it. */
+internal const val LOOK_AGAIN_MS = 12_000L
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+private fun exitsOfThisProcess(ctx: Context): List<ApplicationExitInfo> {
+    val manager = ctx.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+    val process = Application.getProcessName()
+    // Filtering by pid in Android would hide a later process that ran without a session.
+    return manager.getHistoricalProcessExitReasons(null, 0, 16).filter { it.processName == process }
+}
+
+/** Below Android 11 nothing tells when a process died. A later process can reuse the pid: the first exit is the owner's. */
+internal fun diedWithinMinute(ctx: Context, owner: PluginPrefs.Owner): Boolean {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return true
+    val death = exitsOfThisProcess(ctx).lastOrNull { it.pid == owner.pid && it.timestamp >= owner.since }
+    return death != null && System.currentTimeMillis() - death.timestamp in 0..RESTART_DUE_MS
+}
+
+@androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+internal fun isRestartDropped(
+    owner: PluginPrefs.Owner,
+    exit: ApplicationExitInfo?,
+    now: Long,
+    deviceUpMs: Long,
+    updatedAt: Long,
+): Boolean {
+    if (exit == null || exit.pid != owner.pid || exit.timestamp < owner.since || updatedAt > owner.since) return false
+    if (now - exit.timestamp !in 0..minOf(RESTART_DUE_MS, deviceUpMs)) return false
+    return when (exit.reason) {
+        ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_LOW_MEMORY,
+        ApplicationExitInfo.REASON_CRASH, ApplicationExitInfo.REASON_CRASH_NATIVE,
+        ApplicationExitInfo.REASON_ANR, ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE,
+        ApplicationExitInfo.REASON_DEPENDENCY_DIED, ApplicationExitInfo.REASON_FREEZER,
+        ApplicationExitInfo.REASON_OTHER -> true
+        else -> false
+    }
+}
+
 /**
- * Stops a service left behind when the app's process starts, whatever started
- * it: the app, its tile, a receiver or background work. Android refuses an
- * app's cancel of a foreground service's notification, so the service has to
- * stop. Serves no data.
+ * Puts right, when the app's process starts, what the death of the one before
+ * did to the service, whatever started this one: the app, its tile, a receiver
+ * or background work. A service left behind is stopped: Android refuses an
+ * app's cancel of a foreground service's notification. A restart Android
+ * dropped is asked for again. Serves no data.
  */
 class LeftoverServiceCheck : ContentProvider() {
+    internal var worker = java.util.concurrent.Executor { task -> Thread(task, "LeftoverService").start() }
+
     override fun onCreate(): Boolean {
         val app = context?.applicationContext ?: return false
-        // getActiveNotifications is Android 6's.
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return true
-        // Posted, so it runs once the process is attached: a service this
-        // process was started for is listed by then.
-        Handler(Looper.getMainLooper()).post {
-            try {
-                if (isServiceLeftBehind({ notificationShown(app) }, { GlitchVpnService.isCreated }, { servicePids(app) })) {
-                    app.stopService(Intent(app, GlitchVpnService::class.java))
-                }
-            } catch (e: RuntimeException) {
-                Log.w("LeftoverService", "not checked: ${e.message}")
-            }
-        }
+        // Wait for attachment before asking which services are coming up.
+        val main = Handler(Looper.getMainLooper())
+        main.post { worker.execute { check(app, main) } }
         return true
+    }
+
+    private fun check(app: Context, main: Handler, again: Boolean = false) {
+        val shown = try {
+            notificationShown(app)
+        } catch (e: RuntimeException) {
+            Log.w("LeftoverService", "Notification unavailable: ${e.message}")
+            false
+        }
+        var owner: PluginPrefs.Owner? = null
+        try {
+            val pids by lazy { servicePids(app) }
+            val leftover = isServiceLeftBehind({ shown }, { GlitchVpnService.isCreated }, { pids })
+            if (leftover) {
+                main.post {
+                    try {
+                        if (!GlitchVpnService.isCreated) app.stopService(Intent(app, GlitchVpnService::class.java))
+                    } catch (e: RuntimeException) {
+                        Log.w("LeftoverService", "Service not stopped: ${e.message}")
+                    }
+                }
+            }
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+            if (!PluginPrefs.hasPreviousSession(app)) return
+            // A zero pid can still be a scheduled restart. Leave Android its turn,
+            // and the record on disk: this process can die before that restart.
+            // Android can still stop the service as idle: look once more.
+            if (!leftover && pids.isNotEmpty()) {
+                if (!again) main.postDelayed({ worker.execute { check(app, main, again = true) } }, LOOK_AGAIN_MS)
+                return
+            }
+            owner = PluginPrefs.claimPreviousSession(app) ?: return
+            if (!restartDue(app, owner)) {
+                PluginPrefs.retire(owner)
+                return
+            }
+            main.post { restart(app, owner) }
+        } catch (e: RuntimeException) {
+            owner?.let(PluginPrefs::retire)
+            Log.w("LeftoverService", "Restart not checked: ${e.message}")
+        }
+    }
+
+    private fun restart(app: Context, owner: PluginPrefs.Owner) {
+        if (!PluginPrefs.stillPending(owner)) return
+        try {
+            Log.i("LeftoverService", "Android dropped the service's restart: asking for it")
+            val intent = Intent(app, GlitchVpnService::class.java).setAction(SystemStarts.ACTION_RESTART)
+            ContextCompat.startForegroundService(app, intent)
+        } catch (e: RuntimeException) {
+            PluginPrefs.retire(owner)
+            Log.w("LeftoverService", "Restart refused: ${e.message}")
+        }
     }
 
     private fun notificationShown(app: Context): Boolean {
@@ -80,6 +171,15 @@ class LeftoverServiceCheck : ContentProvider() {
         return manager.getRunningServices(Int.MAX_VALUE)
             .filter { it.service.packageName == app.packageName && it.service.className == GlitchVpnService::class.java.name }
             .map { it.pid }
+    }
+
+    @androidx.annotation.RequiresApi(Build.VERSION_CODES.R)
+    @Suppress("DEPRECATION")
+    private fun restartDue(app: Context, owner: PluginPrefs.Owner): Boolean {
+        if (!diedWithinMinute(app, owner)) return false
+        val exit = exitsOfThisProcess(app).firstOrNull()
+        val updated = app.packageManager.getPackageInfo(app.packageName, 0).lastUpdateTime
+        return isRestartDropped(owner, exit, System.currentTimeMillis(), SystemClock.elapsedRealtime(), updated)
     }
 
     override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?): Cursor? = null

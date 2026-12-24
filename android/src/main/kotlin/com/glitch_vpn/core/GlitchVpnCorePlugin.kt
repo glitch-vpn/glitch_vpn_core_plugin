@@ -451,6 +451,8 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
             "cancelSystemStart" -> {
                 val attempt = (call.arguments as? Number)?.toLong()
+                // Dart can still see Idle while Android has a restart queued.
+                if (attempt == null) appContext?.let(PluginPrefs::forgetSession)
                 result.success(
                     attempt != null && !GlitchVpnService.isSystemStartCurrent(attempt) ||
                         GlitchVpnService.cancelPendingSystemStart(),

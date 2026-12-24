@@ -192,16 +192,26 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   restarts it after a second. A maker's Android that restarts nothing still
   takes the notification away. `LeftoverServiceCheck`, a provider, stops a
   service left all the same, at the start of the app's next process.
-- Whether that restart may connect is one stored value, `session` in
-  `PluginPrefs`, written with `commit()`. Every start but the restart's own
-  stores `wanted`. The first sign of an end by hand removes it, before any
-  wait: `onRevoke` on its binder thread, `ACTION_DISCONNECT`, and
-  `disconnectAsked`, which Dart's `disconnect()` sends before it takes the
-  transition lock. A start that such a disconnect waits for stores nothing
-  wanted. A restart turns `wanted` into `restarted`, and 60 s connected turn it
-  back; a restart that finds anything but `wanted` stops with no notification.
-  So a process that dies at every start is restarted once. `START_NOT_STICKY`
-  on the way out only spares Android the restart.
+- SystemUI binds a quick settings tile again a second after the death too. If
+  the process comes up for the tile first, its uid is new and idle, and Android
+  stops the started services of an idle app, the one waiting for its restart
+  among them (`Stopping service due to app idle`). Apps without battery limits
+  are spared. From Android 11, `LeftoverServiceCheck` checks for a dropped
+  restart off the main thread. The latest exit for this process name must
+  match the stored pid and session time, within a minute and this boot.
+  A listed restart is left to Android, with its record on disk, and looked for
+  once more after 12 seconds. Android's own late restart is held to the same
+  minute, and to the boot below Android 11, where nothing dates the death.
+- `PluginPrefs` records the owner in a separate preference file so a failed
+  commit can discard that file without losing handlers or notification texts.
+  The next process takes the record into memory once. Android's sticky start
+  and the provider's request compete for that same session. A restart stores
+  `restarted` until 60 seconds connected allow another. Disconnect, revoke,
+  terminal failure and session end clear the record and the pending request.
+  Destroying a service ends only a claim of its own process: Android can create
+  the service in the process after a death just to stop it as idle, before the
+  check has run.
+  A quick action can call `disconnectFromQuickAction` before a service exists.
 - A `restart` never calls `VpnService.prepare`, which would take the VPN from
   the app that has it. With a VPN network up `prepareTunnel` refuses with
   `ANOTHER_VPN_ACTIVE`; one that shows no network yet makes `establish()`

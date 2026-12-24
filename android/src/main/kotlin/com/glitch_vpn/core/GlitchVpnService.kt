@@ -106,6 +106,12 @@ class GlitchVpnService : VpnService() {
          */
         internal var disconnectAsked = false
 
+        /** A tile or shortcut pressed Disconnect, possibly before Android has delivered a restart. Main thread. */
+        @androidx.annotation.MainThread
+        fun disconnectFromQuickAction(context: Context) {
+            instance?.handleActionDisconnect() ?: PluginPrefs.forgetSession(context)
+        }
+
         internal val isCreated: Boolean get() = instance != null
         internal val sessionKind: SessionKind? get() = instance?.heldSession?.kind
         internal val replacingTunnel: Boolean get() = instance?.heldSession?.replacingTunnel == true
@@ -405,10 +411,10 @@ class GlitchVpnService : VpnService() {
         Log.i(TAG, "onStartCommand action=${intent?.action} orphaned=$orphaned")
         // It may have been a foreground start, which has to reach
         // startForeground even if the service then stops.
-        if (orphaned) startForegroundQuietly()
+        val foregroundRestart = orphaned || action == SystemStarts.ACTION_RESTART
         if (!sessions.isEndedBy(intent.endedSession())) {
             Log.i(TAG, "$action names an earlier session: nothing to do")
-            stopIfIdle()
+            if (foregroundRestart) answerRefusedStart() else stopIfIdle()
             return ifKilled()
         }
 
@@ -427,7 +433,10 @@ class GlitchVpnService : VpnService() {
             // restart; boot and package-replace are the receivers; a quick
             // action is the app's own native code; the rest (always-on,
             // android.net.VpnService) stays always-on.
-            else -> handleSystemStart(SystemStarts.systemStartReason(action, intent != null && !orphaned))
+            else -> handleSystemStart(
+                SystemStarts.systemStartReason(action, intent != null && !orphaned),
+                foregroundRestart = foregroundRestart,
+            )
         }
     }
 
@@ -483,8 +492,8 @@ class GlitchVpnService : VpnService() {
     }
 
     /** With [waited], the start waited for the end of the session before it. */
-    private fun handleSystemStart(reason: String, waited: Boolean = false): Int {
-        val owesForeground = SystemStarts.owesForeground(reason)
+    private fun handleSystemStart(reason: String, waited: Boolean = false, foregroundRestart: Boolean = false): Int {
+        val owesForeground = foregroundRestart || SystemStarts.owesForeground(reason)
         when (systemStarts.onStart(reason, sessionHeld = heldSession.held, stopAsked = disconnecting)) {
             SystemStartArrival.AfterStop -> {
                 Log.i(TAG, "System start waits for the session being disconnected")
@@ -510,6 +519,7 @@ class GlitchVpnService : VpnService() {
         }
         if (reason == SystemStarts.REASON_RESTART && !PluginPrefs.takeRestart(this)) {
             Log.w(TAG, "Restarted with no session wanted, or right after a restart that did not last: stopping")
+            if (owesForeground) startForegroundQuietly()
             stopWithoutSession()
             return Service.START_NOT_STICKY
         }
@@ -630,6 +640,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun stopWithoutSession() {
+        PluginPrefs.forgetSession(this)
         systemStarts.finished()
         endSession()
         destroySystemStartEngine()
@@ -974,7 +985,7 @@ class GlitchVpnService : VpnService() {
         }
         when {
             disconnectAsked -> PluginPrefs.forgetSession(this)
-            attempt == null || !isRestart(attempt) -> PluginPrefs.wantSession(this)
+            attempt == null || !isRestart(attempt) -> PluginPrefs.openingSession()
         }
         acquireWakeLock()
         systemStarts.connectBegan()
@@ -1126,6 +1137,7 @@ class GlitchVpnService : VpnService() {
         val fd = pfd?.fd
         if (heldSession.kind != kind) stopFollowingDefaultNetwork()
         heldSession.hold(kind, pfd, builtFrom)
+        PluginPrefs.sessionHeld(this)
         if (kind == SessionKind.Tunnel) bindToItself()
         finalized = false
         sessionStartedAtMs = SystemClock.elapsedRealtime()
@@ -1138,6 +1150,7 @@ class GlitchVpnService : VpnService() {
     }
 
     private fun releaseHeldSession() {
+        PluginPrefs.forgetSession(this)
         stopFollowingDefaultNetwork()
         letGoOfSession()
         systemStarts.connectEnded()
@@ -1663,6 +1676,7 @@ class GlitchVpnService : VpnService() {
     private fun handleActionFinalize(coreStopped: Boolean = false): Int {
         Log.i(TAG, "ACTION_FINALIZE received -> clearing state")
         if (inForeground || heldSession.held) showDisconnecting()
+        PluginPrefs.forgetSession(this)
         val startNext = systemStarts.sessionEnded(coreStopped)
         endSession()
         stopFollowingDefaultNetwork()
@@ -1698,6 +1712,7 @@ class GlitchVpnService : VpnService() {
         Log.i(TAG, "onDestroy finalized=$finalized")
         letGoOfSession()
         if (instance == this) {
+            PluginPrefs.serviceDestroyed(this)
             instance = null
             inForeground = false
             disconnecting = false

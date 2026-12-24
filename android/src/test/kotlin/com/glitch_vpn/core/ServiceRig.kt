@@ -20,8 +20,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.ParcelFileDescriptor
 import android.os.PowerManager
+import android.os.Process
 import android.os.ResultReceiver
 import android.os.SystemClock
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import io.flutter.FlutterInjector
 import io.flutter.embedding.engine.FlutterEngine
@@ -79,7 +81,13 @@ internal class ServiceRig : AutoCloseable {
     /** Runs while a commit is still being written. */
     var duringCommit: () -> Unit = {}
     var unbinds = true
+    private val disk = mutableMapOf<String, String?>()
+    private val process = Mockito.mockStatic(Process::class.java)
+    var pid = 1234
+    private val global = Mockito.mockStatic(Settings.Global::class.java)
+    var bootCount = 7
     private val kept = mutableMapOf<String, String?>()
+    private val sessionPrefs = mock(SharedPreferences::class.java)
     // A handler is stored for each kind.
     private val stored = mock(SharedPreferences::class.java)
     var timesBound = 0
@@ -146,13 +154,24 @@ internal class ServiceRig : AutoCloseable {
         GlitchVpnService.bindToCore = { timesBound++; true }
         GlitchVpnService.stopInCore = { stopsAsked += it; coreStops() }
 
+        process.`when`<Int> { Process.myPid() }.thenAnswer { pid }
+        global.`when`<Int> { Settings.Global.getInt(any(), Mockito.eq(Settings.Global.BOOT_COUNT), Mockito.anyInt()) }
+            .thenAnswer { bootCount }
         Mockito.`when`(stored.contains(any())).thenReturn(true)
-        Mockito.`when`(stored.getString(any(), any())).thenAnswer { kept[it.getArgument(0)] ?: it.getArgument(1) }
+        Mockito.`when`(sessionPrefs.getString(any(), any())).thenAnswer { kept[it.getArgument(0)] ?: it.getArgument(1) }
+        Mockito.`when`(sessionPrefs.edit()).thenAnswer { edit() }
         Mockito.`when`(stored.edit()).thenAnswer { edit() }
+        resetProcess()
         createService()
     }
 
-    private fun createService() {
+    private fun resetProcess() {
+        for ((name, fresh) in listOf("pending" to null, "writtenHere" to false, "opening" to false)) {
+            PluginPrefs::class.java.getDeclaredField(name).apply { isAccessible = true }.set(null, fresh)
+        }
+    }
+
+    private fun createService(started: Boolean = true) {
         service = Mockito.spy(GlitchVpnService())
         val power = mock(PowerManager::class.java) { if (it.method.name == "newWakeLock") wakeLock else null }
         Mockito.doReturn(power).`when`(service).getSystemService(Context.POWER_SERVICE)
@@ -177,16 +196,21 @@ internal class ServiceRig : AutoCloseable {
             require(unbinds && ownBindings.remove(it.getArgument(0))) { "Service not registered" }
             null
         }.`when`(service).unbindService(any())
-        Mockito.doReturn(stored).`when`(service)
+        Mockito.doAnswer { preferences(it.getArgument(0)) }.`when`(service)
             .getSharedPreferences(any(), Mockito.anyInt())
-        service.onCreate()
+        Mockito.doAnswer { disk.clear(); true }.`when`(service).deleteSharedPreferences("glitch_vpn_core_session")
+        if (started) service.onCreate()
     }
 
     /**
      * The process dies where it stands: nothing of it runs any more, and only
      * what was stored with a commit is left.
      */
-    fun die() {
+    fun die(started: Boolean = true) {
+        pid++
+        resetProcess()
+        kept.clear()
+        kept.putAll(disk)
         engines.toList().forEach { it.destroy() }
         posted.clear()
         delayed.clear()
@@ -198,8 +222,16 @@ internal class ServiceRig : AutoCloseable {
         )) {
             GlitchVpnService::class.java.getDeclaredField(name).apply { isAccessible = true }.set(null, fresh)
         }
-        createService()
+        createService(started)
     }
+
+    fun storedSession(value: String) {
+        kept["session"] = value
+        disk["session"] = value
+    }
+
+    private fun preferences(name: String): SharedPreferences =
+        if (name == "glitch_vpn_core_session") sessionPrefs else stored
 
     private fun edit(): SharedPreferences.Editor {
         val changes = mutableListOf<() -> Unit>()
@@ -207,7 +239,12 @@ internal class ServiceRig : AutoCloseable {
             when (call.method.name) {
                 "putString" -> { changes += { kept[call.getArgument(0)] = call.getArgument(1) }; call.mock }
                 "apply" -> null
-                "commit" -> { duringCommit(); changes.forEach { it() }; storageWrites }
+                "commit" -> {
+                    duringCommit()
+                    changes.forEach { it() }
+                    if (storageWrites) disk.putAll(kept)
+                    storageWrites
+                }
                 else -> call.mock
             }
         }
@@ -259,7 +296,12 @@ internal class ServiceRig : AutoCloseable {
         when (call.method.name) {
             "startService", "startForegroundService" -> { beforeStart(); service.onStartCommand(call.getArgument(0), 0, ++lastStartId); null }
             "getPackageName" -> "app.example"
-            "getSharedPreferences" -> stored
+            "getSharedPreferences" -> preferences(call.getArgument(0))
+            "deleteSharedPreferences" -> {
+                check(call.getArgument<String>(0) == "glitch_vpn_core_session")
+                disk.clear()
+                true
+            }
             "getSystemService" -> if (call.getArgument<Any>(0) == Context.CONNECTIVITY_SERVICE) connectivity() else null
             else -> Mockito.RETURNS_DEFAULTS.answer(call)
         }
@@ -452,6 +494,8 @@ internal class ServiceRig : AutoCloseable {
         GlitchVpnService.stopInCore = stopInCore
         constructions.forEach { it.close() }
         vpnService.close()
+        process.close()
+        global.close()
         clock.close()
         pendingIntents.close()
         flutter?.close()

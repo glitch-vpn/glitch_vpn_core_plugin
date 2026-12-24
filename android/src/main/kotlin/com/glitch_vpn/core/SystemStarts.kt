@@ -18,6 +18,8 @@ internal enum class ComponentSetting { Enabled, Disabled, Default }
 
 internal object SystemStarts {
     const val ACTION_BOOT = "com.glitch_vpn.core.ACTION_SYSTEM_BOOT"
+    /** The restart of [LeftoverServiceCheck], for one Android dropped. */
+    const val ACTION_RESTART = "com.glitch_vpn.core.ACTION_SYSTEM_RESTART"
     const val ACTION_PACKAGE_REPLACED = "com.glitch_vpn.core.ACTION_SYSTEM_PACKAGE_REPLACED"
 
     const val REASON_BOOT = "boot"
@@ -33,6 +35,7 @@ internal object SystemStarts {
 
     fun systemStartReason(action: String?, intentPresent: Boolean): String = when {
         !intentPresent -> REASON_RESTART
+        action == ACTION_RESTART -> REASON_RESTART
         action == ACTION_BOOT -> REASON_BOOT
         action == ACTION_PACKAGE_REPLACED -> REASON_UPDATE
         action == GlitchVpnService.ACTION_QUICK_START -> REASON_QUICK_ACTION
