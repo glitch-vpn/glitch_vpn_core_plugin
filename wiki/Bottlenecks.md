@@ -35,8 +35,11 @@ own a downloader and no longer does.
   account the engine runs as.
 * A path that is not absolute *for the running platform* is rejected before
   dispatch, because the core would ignore it and quietly keep the default.
-* mihomo validates a .dat by loading its `cn` list; a trimmed file that xray
-  accepts can fail there. The connect fails with the file intact.
+* A list that cannot be read costs its rules and not the connect: its file is
+  missing, the file lacks it, or the engine refuses an entry. mihomo refuses
+  more than xray does. `unreadGeoLists` and `onUnreadGeoListsChanged` name the
+  lists the session runs without, so show them: what a `block` rule named is
+  let through meanwhile.
 * mihomo memoises geo matchers per directory: overwriting the files in place
   and reconnecting keeps the old data until the process restarts. Write a new
   directory per version.

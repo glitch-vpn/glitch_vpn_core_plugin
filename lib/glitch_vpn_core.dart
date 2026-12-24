@@ -17,6 +17,7 @@ import 'package:glitch_vpn_core/vpn_stats_channel.dart';
 import 'package:glitch_vpn_core/vpn_logs_channel.dart';
 import 'package:glitch_vpn_core/vpn_conn_channel.dart';
 import 'package:glitch_vpn_core/vpn_server_channel.dart';
+import 'package:glitch_vpn_core/vpn_geo_lists_channel.dart';
 import 'package:glitch_vpn_core/vpn_ip_channel.dart';
 import 'package:glitch_vpn_core/vpn_session_change_channel.dart';
 
@@ -800,6 +801,14 @@ class GlitchVpnCore {
 
   /// Null until the core reports one.
   VpnServerSelection? get serverSelection => VpnServerChannel.instance.value;
+
+  /// The geo lists the session runs without, after every start, change and
+  /// replay. Silent on session end - see [onServerSelectionChanged].
+  Stream<Set<String>> get onUnreadGeoListsChanged =>
+      VpnGeoListsChannel.instance.stream;
+
+  /// Null with no session, and under a core that does not say.
+  Set<String>? get unreadGeoLists => VpnGeoListsChannel.instance.value;
 
   /// External IPv4/IPv6 fetched through the tunnel; refreshed on link
   /// recovery and on server change. Silent on session end - see
@@ -2119,6 +2128,7 @@ class GlitchVpnCore {
   static Future<_SessionChange?> _trySessionChange({
     required String engine,
     required VpnSessionMark? inPlaceOf,
+    required Set<String>? mayLack,
     required bool proxy,
     required _TunnelSpec wanted,
     required Future<int> Function(String id) ask,
@@ -2126,6 +2136,7 @@ class GlitchVpnCore {
     if (proxy || _proxySession) return null;
     final features = (await _capabilities()).features;
     if (!features.contains('sessionSwapId') ||
+        (mayLack != null && !features.contains('sessionSwapMayLack')) ||
         (_isAndroid && !features.contains('androidSessionGuard'))) {
       return null;
     }
@@ -2257,6 +2268,8 @@ class GlitchVpnCore {
             ? 'SWAP_INTERFACE_CHANGED'
             : change.cleanup != null
             ? _swapRestoreFailed
+            : change.losesRules
+            ? 'SWAP_LOSES_RULES'
             : _swapFailed,
         message: failure,
       );
@@ -2317,8 +2330,9 @@ class GlitchVpnCore {
         switch (reason) {
           case VpnSessionChangeReason.superseded:
             change.superseded = true;
-          case VpnSessionChangeReason.start:
+          case VpnSessionChangeReason.start || VpnSessionChangeReason.rules:
             change.failureText = text ?? reason.name;
+            change.losesRules = reason == VpnSessionChangeReason.rules;
           case VpnSessionChangeReason.restore ||
               VpnSessionChangeReason.interface:
             throw StateError('Terminal failures end the session');
@@ -2361,6 +2375,7 @@ class GlitchVpnCore {
       interfaceRejected: switch (failure.reason) {
         VpnSessionChangeReason.interface => true,
         VpnSessionChangeReason.start ||
+        VpnSessionChangeReason.rules ||
         VpnSessionChangeReason.superseded ||
         VpnSessionChangeReason.restore => false,
       },
@@ -2476,6 +2491,9 @@ class GlitchVpnCore {
         selection.reset();
       }
     }
+    if (event.leftOut case final leftOut?) {
+      VpnGeoListsChannel.instance.emit(leftOut);
+    }
     VpnSessionChangeChannel.instance.emit(event);
     if (_openSessionChange != null || switched) {
       _clearSwitching(confirmed: switched ? event : null);
@@ -2548,6 +2566,9 @@ class GlitchVpnCore {
     }
     if (_sessionChangeStopped || snapshot.revision < _swapRevision) return;
     _activeTunnel = snapshot.engine;
+    if (snapshot.leftOut case final leftOut?) {
+      VpnGeoListsChannel.instance.emit(leftOut);
+    }
     final open = snapshot.open;
     if (open != null) {
       await _applySessionChange(open, replay: true);
@@ -2615,6 +2636,12 @@ class GlitchVpnCore {
   /// administrator rights, and what it refuses before the core has taken the
   /// change sends no status. Meant for a change nobody pressed for.
   ///
+  /// [mayLack], which needs [inPlaceOf], keeps such a change from costing the
+  /// user a rule: the geo lists the new session may go without, named as
+  /// [unreadGeoLists] names them and as this call's [routing] does. Where it
+  /// would go without another one the call throws `SWAP_LOSES_RULES`, and the
+  /// running session and its connections go on.
+  ///
   /// Throws [PlatformException] when the start is refused, and every refusal
   /// except `BUSY`, `SYSTEM_START_CANCELLED`, `REPLACE_CANCELLED` and one that
   /// leaves a running session as it is sets [onStatusChanged] to error.
@@ -2655,6 +2682,7 @@ class GlitchVpnCore {
   /// - `SWAP_FAILED`: the new engine did not start. The old session is still
   ///   up, the status stays `connected`, and the message uses the core's text
   ///   when it was reported.
+  /// - `SWAP_LOSES_RULES`: only with [mayLack]. The message names the lists.
   /// - `SWAP_SUPERSEDED`: another [connect] with [replace] took this one's
   ///   place before it ended. The later call's result is the session's.
   /// - `SWAP_UNANSWERED`: the core did not report the change's outcome.
@@ -2735,6 +2763,7 @@ class GlitchVpnCore {
     bool allowElevation = true,
     bool replace = false,
     VpnSessionMark? inPlaceOf,
+    Set<String>? mayLack,
   }) async {
     if (inPlaceOf != null) {
       if (!replace) {
@@ -2742,6 +2771,8 @@ class GlitchVpnCore {
       }
       if (proxyPort != null) throw _swapNotPossible();
       _checkStillRuns(inPlaceOf);
+    } else if (mayLack != null) {
+      throw ArgumentError.value(mayLack, 'mayLack', 'needs inPlaceOf');
     }
     PlatformException refuseStart(String code, String reason) =>
         inPlaceOf == null
@@ -2847,6 +2878,7 @@ class GlitchVpnCore {
         final changing = await _trySessionChange(
           engine: engine.name,
           inPlaceOf: inPlaceOf,
+          mayLack: mayLack,
           proxy: proxyPort != null,
           wanted: _tunnelSpec(
             disableIPv6: routing?.disableIPv6 ?? false,
@@ -2885,6 +2917,7 @@ class GlitchVpnCore {
             resolveExternalIp: resolveExternalIp,
             allowElevation: allowElevation,
             inPlaceOf: inPlaceOf,
+            mayLack: mayLack,
           ),
         );
         if (changing != null) return changing;
@@ -3328,6 +3361,7 @@ class GlitchVpnCore {
   // is coming up.
   static void _resetSessionChannels() {
     VpnServerChannel.instance.reset();
+    VpnGeoListsChannel.instance.reset();
     VpnIpChannel.instance.reset();
     VpnStatsChannel.instance.reset();
     VpnSessionChangeChannel.instance.reset();
@@ -3399,6 +3433,7 @@ class GlitchVpnCore {
     required bool resolveExternalIp,
     required bool allowElevation,
     required VpnSessionMark? inPlaceOf,
+    required Set<String>? mayLack,
   }) async {
     switch (engine) {
       case VpnEngine.xray:
@@ -3432,6 +3467,7 @@ class GlitchVpnCore {
           allowElevation: allowElevation,
           swapId: id,
           inPlaceOf: inPlaceOf,
+          mayLack: mayLack,
         ))!;
       case VpnEngine.mihomo:
         return (await _connectMihomoCore(
@@ -3461,6 +3497,7 @@ class GlitchVpnCore {
           allowElevation: allowElevation,
           swapId: id,
           inPlaceOf: inPlaceOf,
+          mayLack: mayLack,
         ))!;
     }
   }
@@ -3495,6 +3532,7 @@ class GlitchVpnCore {
     bool allowElevation = true,
     String? swapId,
     VpnSessionMark? inPlaceOf,
+    Set<String>? mayLack,
   }) async {
     final changeSession = swapId != null;
     // Proxy mode exposes a loopback SOCKS - no TUN, so no admin/prepareTunnel.
@@ -3567,6 +3605,7 @@ class GlitchVpnCore {
       opts['swap'] = '1';
       opts['swapId'] = swapId;
       if (inPlaceOf != null) opts['swapOf'] = inPlaceOf.value;
+      if (mayLack != null) opts['swapMayLack'] = mayLack.join(',');
     }
 
     // Last before the start: a step that throws here leaves no interface up.
@@ -3637,6 +3676,7 @@ class GlitchVpnCore {
     bool allowElevation = true,
     String? swapId,
     VpnSessionMark? inPlaceOf,
+    Set<String>? mayLack,
   }) async {
     final changeSession = swapId != null;
     // Proxy mode exposes a loopback mixed inbound - no TUN, so no admin/prepareTunnel.
@@ -3706,6 +3746,7 @@ class GlitchVpnCore {
       opts['swap'] = '1';
       opts['swapId'] = swapId;
       if (inPlaceOf != null) opts['swapOf'] = inPlaceOf.value;
+      if (mayLack != null) opts['swapMayLack'] = mayLack.join(',');
     }
 
     // Last before the start: a step that throws here leaves no interface up.
@@ -5164,14 +5205,16 @@ class _SessionSnapshot {
   final String engine;
   final VpnSessionChange? open;
   final VpnSessionChange? last;
+  final Set<String>? leftOut;
 
   const _SessionSnapshot(
     this.instance,
     this.revision,
     this.engine,
     this.open,
-    this.last,
-  );
+    this.last, [
+    this.leftOut,
+  ]);
 
   const _SessionSnapshot.legacy() : this('', 0, '', null, null);
 
@@ -5233,7 +5276,14 @@ class _SessionSnapshot {
         };
         if (!matchesEngine) return null;
       }
-      return _SessionSnapshot(instance, revision, engine, open, last);
+      return _SessionSnapshot(
+        instance,
+        revision,
+        engine,
+        open,
+        last,
+        VpnGeoListsChannel.parse(data['leftOut']),
+      );
     } catch (_) {
       return null;
     }
@@ -5255,6 +5305,7 @@ class _SessionChange {
   Future<void>? cleanup;
   bool unanswered = false;
   String? failureText;
+  bool losesRules = false;
 }
 
 class _TunnelSpec {

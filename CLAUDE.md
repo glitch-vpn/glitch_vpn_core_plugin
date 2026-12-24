@@ -95,7 +95,8 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   traffic, 400/401 logs, 402 conn, 500–507 engine lifecycle, 508 service
   reattached (the client subscribed to the service again), 509 service gone
   (its process ended), 510 session change (`switching` / `switched` /
-  `failed`), 511 session snapshot, 600 hotspot sharing, 601 traffic block. Payload shapes live in
+  `failed`), 511 session snapshot (both with `leftOut`, the geo lists the
+  session goes without: `VpnGeoListsChannel`), 600 hotspot sharing, 601 traffic block. Payload shapes live in
   the core's `CLAUDE.md` §4 — that table is canonical.
 - On reattach (hot restart, app relaunch over a live tunnel, Windows service)
   the core **replays** connected + 302 + 303 + stats when the status port is

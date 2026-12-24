@@ -2,11 +2,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:glitch_vpn_core/src/session_change_protocol.dart';
+import 'package:glitch_vpn_core/vpn_geo_lists_channel.dart';
 
 /// Why a session change failed.
 enum VpnSessionChangeReason {
   /// The new engine did not start and the previous session is still running.
   start,
+
+  /// The new session would go without a geo list it may not lack (`mayLack` of
+  /// `connect`). The previous one was not touched.
+  rules,
 
   /// A later request took over the change.
   superseded,
@@ -19,11 +24,11 @@ enum VpnSessionChangeReason {
 
   bool get endsSession => switch (this) {
     restore || interface => true,
-    start || superseded => false,
+    start || rules || superseded => false,
   };
 
   bool get leavesPreviousSessionRunning => switch (this) {
-    start => true,
+    start || rules => true,
     superseded || restore || interface => false,
   };
 }
@@ -42,6 +47,11 @@ sealed class VpnSessionChange {
 
   /// The outcome was recovered from a snapshot after the core replayed its data.
   final bool replayed;
+
+  /// The geo lists the session that runs after this step goes without. Null
+  /// while the change is under way, on a replay and under a core that does not
+  /// say.
+  final Set<String>? leftOut;
   final DateTime at;
 
   const VpnSessionChange({
@@ -49,6 +59,7 @@ sealed class VpnSessionChange {
     this.instance = '',
     this.revision = 0,
     this.replayed = false,
+    this.leftOut,
     required this.engine,
     required this.from,
     required this.at,
@@ -78,6 +89,7 @@ sealed class VpnSessionChange {
         return null;
       }
       final at = DateTime.now();
+      final leftOut = VpnGeoListsChannel.parse(m['leftOut']);
       return switch ((phase, reasonName, text)) {
         ('switching', null, null) => VpnSessionChangeSwitching(
           id: id,
@@ -93,6 +105,7 @@ sealed class VpnSessionChange {
           instance: instance,
           revision: revision,
           replayed: replayed,
+          leftOut: leftOut,
           engine: engine,
           from: from,
           at: at,
@@ -102,6 +115,7 @@ sealed class VpnSessionChange {
           instance: instance,
           revision: revision,
           replayed: replayed,
+          leftOut: leftOut,
           engine: engine,
           from: from,
           at: at,
@@ -136,6 +150,7 @@ final class VpnSessionChangeSwitched extends VpnSessionChange {
     super.instance,
     super.revision,
     super.replayed,
+    super.leftOut,
     required super.engine,
     required super.from,
     required super.at,
@@ -152,6 +167,7 @@ final class VpnSessionChangeFailed extends VpnSessionChange {
     super.instance,
     super.revision,
     super.replayed,
+    super.leftOut,
     required super.engine,
     required super.from,
     required super.at,

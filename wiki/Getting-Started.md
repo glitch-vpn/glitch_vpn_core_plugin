@@ -142,8 +142,8 @@ the `VpnSessionChange` from `onSessionChange`. The steps are
 `VpnSessionChangeSwitching`, `VpnSessionChangeSwitched` and
 `VpnSessionChangeFailed`. Only the failed step carries a
 `VpnSessionChangeReason` and optional `text`. Its `reason.endsSession` is true
-for `restore` and `interface`. Only `start` makes
-`reason.leavesPreviousSessionRunning` true. Both predicates are false for
+for `restore` and `interface`. Only `start` and
+`rules` make `reason.leavesPreviousSessionRunning` true. Both predicates are false for
 `superseded` because the later request determines the outcome.
 
 Each step carries a request ID. A replay reports the active engine, the open
@@ -236,6 +236,14 @@ is connected or a change is open, for a proxy, and with a core or a Windows
 service that sends no `swapOf` in events 510 and 511. Take it when you decide that the running
 session should change, not just before the call: the core compares it with the
 session it runs, and refuses if another has begun since.
+
+A new geo file can hold a list the engine cannot read, and the change would cost
+the user the rules on it. `mayLack` names the lists the new session may go
+without, as this call's rules name them (`geosite:ads`, `geoip:cn`): those that
+`unreadGeoLists` says are out now, or none. The core then reads the new files
+before it touches the running engine. Where another list would be out, the change
+fails with reason `rules`, `connect()` throws `SWAP_LOSES_RULES`, and the session
+and its connections go on.
 
 `SWAP_NOT_POSSIBLE` also comes when `disconnect()` was called, another change is
 open, either session is a proxy, the core answers that the tunnel cannot stand
@@ -544,8 +552,8 @@ and a service from either side of v0.2.20 do not talk to each other, so the
 installer ships the service of the same release. The service runs the engines
 out of `%ProgramData%\GlitchVpnCore`, a folder it creates for LocalSystem and
 the Administrators alone (the installer should create it, so nobody else can
-first); `geoAssetsDir` is only read there, and a folder that lacks `geoip.dat`
-or `geosite.dat`, sits off a local drive or is reached through a junction or a
+first); `geoAssetsDir` is only read there, and a folder that sits off a local
+drive or is reached through a junction or a
 symlink is refused.
 
 **Linux.** TUN via the native adapter; same API, no service.
