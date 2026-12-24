@@ -21,6 +21,88 @@ internal class RestartAfterDeathTest {
     @AfterTest
     fun close() = rig.close()
 
+    @Test
+    fun aFailedDisconnectWriteDoesNotLeaveADurableRestart() {
+        rig.runOn(30)
+        connected()
+        rig.storageWrites = false
+        rig.act(GlitchVpnService.ACTION_DISCONNECT)
+        rig.die()
+        rig.storageWrites = true
+        assertNull(rig.restart())
+    }
+
+    @Test
+    fun anAppDisconnectWhileIdleCancelsAQueuedRestart() {
+        connected()
+        rig.die()
+        shown().call("cancelSystemStart")
+        assertNull(rig.restart())
+    }
+
+    @Test
+    fun aDisconnectBeforeTheInterfaceHearsTheSessionEndsItsClaim() {
+        connected()
+        shown().call("cancelSystemStart")
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun destroyingTheServiceEndsItsClaim() {
+        connected()
+        rig.service.onDestroy()
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun aHeadlessStartThatReturnsWithoutAReplacementLeavesNothingWanted() {
+        rig.startEngine("tile")
+        val attempt = rig.systemStart()
+        PluginPrefs.openingSession()
+        PluginPrefs.sessionHeld(rig.service)
+        rig.actNaming(GlitchVpnService.ACTION_SYSTEM_START_DECLINED, attempt)
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun aQuickDisconnectReachesBothAQueuedRestartAndOneAlreadyPreparing() {
+        connected()
+        rig.die()
+        GlitchVpnService.disconnectFromQuickAction(rig.service)
+        assertNull(rig.restart())
+        val (start, attempt) = restarted()
+        GlitchVpnService.disconnectFromQuickAction(rig.service)
+        assertNull(rig.attempt())
+        assertEquals("SYSTEM_START_CANCELLED: Android system start was cancelled", start.openTunnel(attempt))
+    }
+
+    @Test
+    fun aProcessThatDiesDuringEstablishmentHasNoSessionToRecover() {
+        PluginPrefs.openingSession()
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun aRevokeDuringEstablishmentKeepsTheNewSessionOff() {
+        PluginPrefs.openingSession()
+        rig.service.onRevoke()
+        PluginPrefs.sessionHeld(rig.service)
+        assertFalse(comesBack())
+    }
+
+    @Test
+    fun aRefusedPromotionDoesNotLaunchTheHandlerOrTryAgain() {
+        connected()
+        rig.die()
+        rig.startEngine("restart")
+        Mockito.doThrow(IllegalStateException()).`when`(rig.service).startForeground(Mockito.anyInt(), Mockito.any())
+        rig.act(SystemStarts.ACTION_RESTART)
+        assertNull(rig.attempt())
+        assertFalse(GlitchVpnService.inForeground)
+        Mockito.verify(rig.service).startForeground(Mockito.anyInt(), Mockito.any())
+        assertFalse(comesBack())
+    }
+
     private fun shown() = rig.Engine("interface").show()
 
     /** The tunnel of a person's connect. */
@@ -135,6 +217,54 @@ internal class RestartAfterDeathTest {
         assertFalse(comesBack())
         Mockito.verify(rig.service, Mockito.never()).startForeground(Mockito.anyInt(), Mockito.any())
         Mockito.verify(rig.service).stopSelf(rig.lastStartId)
+    }
+
+    @Test
+    fun aRestartThePluginAsksForIsAndroidsRestart() {
+        connected()
+        rig.die()
+        rig.startEngine("restart")
+        rig.act(SystemStarts.ACTION_RESTART)
+        assertTrue(GlitchVpnService.isRestart(assertNotNull(rig.attempt())))
+        assertTrue(GlitchVpnService.inForeground)
+        rig.die()
+        // It counts as the one restart a session gets until it has lasted.
+        assertNull(rig.restart())
+    }
+
+    @Test
+    fun aRestartAskedForWithNoSessionWantedGoesForegroundOnlyToStop() {
+        rig.act(SystemStarts.ACTION_RESTART)
+        assertNull(rig.attempt())
+        // Android ends a process whose foreground start never got there.
+        Mockito.verify(rig.service).startForeground(Mockito.anyInt(), Mockito.any())
+        Mockito.verify(rig.service).stopSelf(rig.lastStartId)
+        assertFalse(GlitchVpnService.inForeground)
+    }
+
+    @Test
+    fun aRestartAskedForOverAndroidsOwnChangesNothing() {
+        val (start, attempt) = restarted()
+        rig.act(SystemStarts.ACTION_RESTART)
+        assertEquals(attempt, rig.attempt())
+        start.openTunnel(attempt)
+        assertEquals(Service.START_STICKY, rig.act(SystemStarts.ACTION_RESTART))
+        assertEquals(SessionKind.Tunnel, GlitchVpnService.sessionKind)
+        assertTrue(GlitchVpnService.inForeground)
+    }
+
+    @Test
+    fun aSessionThatEndedByItselfIsNotWanted() {
+        connected()
+        GlitchVpnService.sessionOver(checkNotNull(GlitchVpnService.currentSession))
+        rig.runPosted()
+        assertFalse(comesBack())
+
+        val shown = shown()
+        rig.establishes = false
+        shown.openTunnel()
+        rig.establishes = true
+        assertFalse(comesBack())
     }
 
     @Test

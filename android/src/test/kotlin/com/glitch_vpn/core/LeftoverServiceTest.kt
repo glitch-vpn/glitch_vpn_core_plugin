@@ -1,5 +1,6 @@
 package com.glitch_vpn.core
 
+import android.app.ApplicationExitInfo
 import android.app.Notification
 import kotlin.test.Test
 import kotlin.test.assertFalse
@@ -57,5 +58,64 @@ internal class LeftoverServiceTest {
     @Test
     fun aForegroundNotificationWithAnotherIdIsNot() {
         assertFalse(isServiceNotification(2, tag = null, flags = Notification.FLAG_FOREGROUND_SERVICE))
+    }
+
+    private val owner = PluginPrefs.Owner(1234, 10_000)
+    private val now = 100_000L
+
+    private fun dropped(
+        reason: Int = ApplicationExitInfo.REASON_SIGNALED,
+        agoMs: Long = 1_100,
+        deviceUpMs: Long = 3_600_000,
+        pid: Int = owner.pid,
+        since: Long = owner.since,
+        updated: Long = 0,
+    ): Boolean {
+        val exit = org.mockito.Mockito.mock(ApplicationExitInfo::class.java) {
+            when (it.method.name) {
+                "getReason" -> reason
+                "getTimestamp" -> now - agoMs
+                "getPid" -> pid
+                else -> null
+            }
+        }
+        return isRestartDropped(owner.copy(since = since), exit, now, deviceUpMs, updated)
+    }
+
+    @Test
+    fun aRecentDeathOfTheOwnerAllowsOneRequest() {
+        for (reason in listOf(
+            ApplicationExitInfo.REASON_SIGNALED, ApplicationExitInfo.REASON_CRASH,
+            ApplicationExitInfo.REASON_LOW_MEMORY, ApplicationExitInfo.REASON_OTHER,
+        )) assertTrue(dropped(reason))
+        assertTrue(dropped(agoMs = RESTART_DUE_MS))
+    }
+
+    @Test
+    fun aProcessEndedByHandOrByAnUpdateIsOwedNoRestart() {
+        for (reason in listOf(
+            ApplicationExitInfo.REASON_USER_REQUESTED, ApplicationExitInfo.REASON_USER_STOPPED,
+            ApplicationExitInfo.REASON_PACKAGE_STATE_CHANGE, ApplicationExitInfo.REASON_PACKAGE_UPDATED,
+        )) assertFalse(dropped(reason))
+        assertFalse(dropped(updated = owner.since + 1))
+    }
+
+    @Test
+    fun anOldDeathOrAnUnknownOneIsOwedNoRestart() {
+        assertFalse(dropped(agoMs = RESTART_DUE_MS + 1))
+        assertFalse(dropped(agoMs = -1))
+        assertFalse(dropped(ApplicationExitInfo.REASON_UNKNOWN))
+        assertFalse(isRestartDropped(owner, null, now, now, 0))
+    }
+
+    @Test
+    fun anUnrelatedDeathOrOneBeforeTheSessionCannotBringItBack() {
+        assertFalse(dropped(pid = owner.pid + 1))
+        assertFalse(dropped(since = now))
+    }
+
+    @Test
+    fun aProcessThatEndedWithTheDeviceIsOwedNoRestart() {
+        assertFalse(dropped(agoMs = 30_000, deviceUpMs = 20_000))
     }
 }

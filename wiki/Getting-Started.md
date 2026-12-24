@@ -304,12 +304,22 @@ notification and support headless Disconnect after the app is swiped away.
 Ask for notification permission with `requestNotificationPermission`. Pass
 the app's title, other texts and traffic units to
 `connect(notification: VpnNotificationTexts(...))`.
-When a process dies with a session up, Android takes the notification away and
-restarts the service about a second later, with the reason `restart` (below). A
-maker's Android can refuse the restart, for example to an app without its
-autostart permission; the notification goes all the same. A service Android left
-behind with no process is stopped when the app's process next starts.
-`updateNotification` changes them or the line under the title mid-session. The
+
+When a process dies with a tunnel or proxy up, Android normally restarts the
+service about a second later with the reason `restart`. Android can drop this
+start when it binds the app's quick settings tile first. On Android 11 and
+later the plugin asks again if the next process starts within a minute and
+Android identifies the death of the process that held the session. Opening
+the app during that minute can trigger recovery even if automatic connection
+on launch is off. A Disconnect, force stop, update or reboot ends that request.
+
+Android 8 to 10 lack this check. Recovery also needs a new process. A device's
+autostart restrictions can prevent one, leaving the tile unchanged. On Android
+12 and later a background start can be refused, particularly for a proxy
+without VPN consent. If the handler never starts, there is no callback.
+Open the app to check the connection and reconnect if needed.
+
+`updateNotification` changes the texts or the line under the title mid-session. The
 counter shows this app's network traffic since the session started, including
 proxied and direct engine traffic, protocol overhead and app fetches.
 `onStatsChanged` counts the proxied traffic only. While the link is down the
@@ -382,6 +392,10 @@ Future<void> onSystemStart(VpnSystemStart start) async {
 
 await GlitchVpnCore.registerSystemStartHandler(onSystemStart);   // once, at startup
 ```
+
+A native tile or shortcut that showed Disconnect can call
+`GlitchVpnService.disconnectFromQuickAction(context)` on the main thread even
+before the service starts. This also cancels a queued restart.
 
 A Disconnect while the handler is still preparing, from the notification or
 `disconnect()`, cancels that start. Nothing connects after it: the service
