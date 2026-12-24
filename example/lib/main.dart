@@ -556,7 +556,10 @@ class _CoreTestPageState extends State<CoreTestPage> {
     await _connect();
   }
 
-  Future<void> _connect({bool replace = false}) async {
+  Future<void> _connect({
+    bool replace = false,
+    VpnSessionMark? inPlaceOf,
+  }) async {
     setState(() => _connectRefusal = null);
     try {
       final routing = VpnRouting(
@@ -628,6 +631,7 @@ class _CoreTestPageState extends State<CoreTestPage> {
             : _proxyPassCtrl.text.trim(),
         resolveExternalIp: _resolveExternalIp,
         replace: replace,
+        inPlaceOf: inPlaceOf,
       );
       if (Platform.isAndroid) {
         final prefs = await SharedPreferences.getInstance();
@@ -936,6 +940,17 @@ class _CoreTestPageState extends State<CoreTestPage> {
                     : null,
                 icon: const Icon(Icons.swap_horiz),
                 label: Text('Switch (${_engine.name})'),
+              ),
+              const SizedBox(height: 12),
+              ValueListenableBuilder(
+                valueListenable: GlitchVpnCore.instance.sessionMarkListenable,
+                builder: (_, mark, _) => OutlinedButton.icon(
+                  onPressed: mark == null
+                      ? null
+                      : () => _connect(replace: true, inPlaceOf: mark),
+                  icon: const Icon(Icons.published_with_changes),
+                  label: Text('Switch only in place (${_engine.name})'),
+                ),
               ),
               const SizedBox(height: 12),
               _inspectorCard(),

@@ -273,6 +273,20 @@ wiki/                         # user-facing docs (GitHub wiki page names);
   (`SetTrafficBlock({"holdSeconds":30,...})`) before the old engine's one
   `EngineStop`: a second stop before the new start ends the hold. A swap
   needs no hold; a hold laid before the call ends with the change.
+- `connect(inPlaceOf: mark)` allows only that `swap=1` request, with the mark in
+  the opt `swapOf`. The mark is the string `swapOf` of the last 510 or 511,
+  handed back as it came: the core sends it only while that session can be
+  changed in place, and an older service never does, so the plugin judges
+  nothing itself. A start, a 501, an end or an error clears it until the next of
+  the two, and a refused change does not. The core answers 3 for another session
+  or an open change, with no event. Until it takes the change every way out is
+  `SWAP_NOT_POSSIBLE` or an argument's own code, with no status, stop or start;
+  a cancelled system start, a throw of the call and any other result read as the
+  first. The call skips `_claimSessionHost`, which can prompt for elevation or
+  end the session. The mark can be the previous session's for a moment, when an
+  event is late: the core refuses that one, and the running session's 511
+  replaces it. While a proxy of this process runs none is taken, since the
+  Windows service can tell of a session of its own.
 - Unit tests never load the native library; anything end-to-end lives in the
   core repo's `internal/smoke`.
 
