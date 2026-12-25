@@ -17,6 +17,7 @@ class FetchPassCard extends StatefulWidget {
 
 class _FetchPassCardState extends State<FetchPassCard> {
   final _urlCtrl = TextEditingController(text: 'http://api.ipify.org/');
+  final _serversCtrl = TextEditingController();
   bool? _supported;
   bool _busy = false;
   String? _result;
@@ -30,6 +31,7 @@ class _FetchPassCardState extends State<FetchPassCard> {
   @override
   void dispose() {
     _urlCtrl.dispose();
+    _serversCtrl.dispose();
     super.dispose();
   }
 
@@ -54,7 +56,10 @@ class _FetchPassCardState extends State<FetchPassCard> {
       final pass = await GlitchVpnCore.openFetchPass(
         url.host,
         url.port,
-        servers: const [],
+        servers: _serversCtrl.text
+            .split(RegExp(r'[\s,]+'))
+            .where((server) => server.isNotEmpty)
+            .toList(),
       );
       result = await socksGet(
         port: pass.port,
@@ -115,6 +120,14 @@ class _FetchPassCardState extends State<FetchPassCard> {
                 child: const Text('Fetch'),
               ),
             ],
+          ),
+          TextField(
+            controller: _serversCtrl,
+            decoration: const InputDecoration(
+              labelText: 'Chosen DNS servers, separated by commas',
+              hintText: 'empty: nobody chose one',
+              isDense: true,
+            ),
           ),
           if (_result != null)
             Padding(
