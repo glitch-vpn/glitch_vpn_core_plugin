@@ -67,6 +67,7 @@ void main() {
         '{"port":"1","user":"u","pass":"p"}',
         '{"port":1,"user":"","pass":"p"}',
         '{"port":1,"user":"u"}',
+        '{"port":1,"user":"u","pass":""}',
         '{"port":1.0,"user":"u","pass":"p"}',
         '{"port":1.5,"user":"u","pass":"p"}',
         '{"port":-1,"user":"u","pass":"p"}',
