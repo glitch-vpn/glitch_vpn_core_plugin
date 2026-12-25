@@ -67,13 +67,17 @@ runs the core in-process, and a replace of a proxy session ask for nothing.
 
 ## One connection past the block
 
-`openFetchPass(host, port)` lets one TCP connection to a public host out while
+`openFetchPass(host, port, servers:)` lets one TCP connection to a public host out while
 the block stands and no tunnel works, for a download the user has just allowed.
 No filter changes, nothing is stored, and no 601 comes.
 `fetchPassSupported()` says whether the core has the call.
 
 ```dart
-final pass = await GlitchVpnCore.openFetchPass('example.com', 443);
+final pass = await GlitchVpnCore.openFetchPass(
+  'example.com',
+  443,
+  servers: const [], // the DNS servers the user chose
+);
 // Connect to FetchPass.host:pass.port as a SOCKS5 client with pass.user and
 // pass.password, and CONNECT to the same host and port.
 final reply = FetchPassReply.fromCode(replyCode); // the second byte
@@ -86,6 +90,10 @@ client with the login takes it. A client has 2 seconds from connecting to send
 the greeting, the login and the CONNECT. Call `initialize()` first: it settles
 whether the service is used. Pass an IPv6 address without brackets. Send
 nothing before the reply to the CONNECT: an early byte ends the pass.
+
+The service asks the machine's own DNS for the host first. Where that gives no
+address it asks `servers`, the DNS servers the user or a profile chose (the first
+eight), or Cloudflare and Google over HTTPS when the list is empty.
 
 Close the socket to end the pass. There is no other close. The service ends it
 at a connect, a change of session, any `setTrafficBlock`, another active user,

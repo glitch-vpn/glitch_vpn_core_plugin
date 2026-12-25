@@ -27,7 +27,7 @@ void main() {
 
   Future<PlatformException> refusal() async {
     try {
-      await GlitchVpnCore.openFetchPass(_host, 443);
+      await GlitchVpnCore.openFetchPass(_host, 443, servers: const []);
     } on PlatformException catch (e) {
       return e;
     }
@@ -96,12 +96,29 @@ void main() {
   });
 
   group('GlitchVpnCore.openFetchPass', () {
-    test('names the host and the port to the core', () async {
-      final pass = await GlitchVpnCore.openFetchPass(_host, 443);
+    test('names the host, the port and the chosen DNS to the core', () async {
+      final pass = await GlitchVpnCore.openFetchPass(
+        _host,
+        443,
+        servers: const ['9.9.9.9'],
+      );
 
       expect(pass.port, 50123);
       expect(requests.map(jsonDecode), [
-        {'host': _host, 'port': 443},
+        {
+          'host': _host,
+          'port': 443,
+          'servers': ['9.9.9.9'],
+        },
+      ]);
+    });
+
+    // A request without the field leaves the service with the machine's own DNS.
+    test('says that nobody chose a DNS server', () async {
+      await GlitchVpnCore.openFetchPass(_host, 443, servers: const []);
+
+      expect(requests.map(jsonDecode), [
+        {'host': _host, 'port': 443, 'servers': <String>[]},
       ]);
     });
 
