@@ -51,7 +51,11 @@ class _FetchPassCardState extends State<FetchPassCard> {
     });
     String result;
     try {
-      final pass = await GlitchVpnCore.openFetchPass(url.host, url.port);
+      final pass = await GlitchVpnCore.openFetchPass(
+        url.host,
+        url.port,
+        servers: const [],
+      );
       result = await socksGet(
         port: pass.port,
         user: pass.user,

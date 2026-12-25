@@ -4732,6 +4732,11 @@ class GlitchVpnCore {
   /// traffic block stands. [host] is a name or an address, an IPv6 one without
   /// brackets, and the CONNECT has to name the same.
   ///
+  /// [servers] are the DNS servers the user or a profile chose, the first eight
+  /// of them. The service asks them for the host where the machine's own DNS
+  /// gives no address. Pass an empty list when nobody chose any: Cloudflare and
+  /// Google are then asked over HTTPS.
+  ///
   /// Call [initialize] first: it settles whether the service is used.
   ///
   /// The listener lives 10 seconds and the first client with the login takes
@@ -4747,14 +4752,22 @@ class GlitchVpnCore {
   /// passes, `FETCH_PASS_NO_SERVICE` when the service does not run or is not
   /// used, `FETCH_PASS_BAD_REQUEST` for a host or a port the core cannot take,
   /// and `FETCH_PASS_FAILED` otherwise.
-  static Future<FetchPass> openFetchPass(String host, int port) async {
+  static Future<FetchPass> openFetchPass(
+    String host,
+    int port, {
+    required List<String> servers,
+  }) async {
     if (!await fetchPassSupported()) {
       throw PlatformException(
         code: 'FETCH_PASS_UNSUPPORTED',
         message: 'This core build does not open fetch passes',
       );
     }
-    final request = jsonEncode({'host': host, 'port': port});
+    final request = jsonEncode({
+      'host': host,
+      'port': port,
+      'servers': servers,
+    });
     final raw =
         await (debugOpenFetchPassJsonProvider?.call(request) ??
             GlitchVpnCoreFfi.openFetchPass(request));
