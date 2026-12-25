@@ -54,6 +54,40 @@ TEST(HotspotIsPhysical, SoftwareAdaptersDoNot) {
   }
 }
 
+// An external switch or a team of the host: the cable's internet arrives on the
+// switch's own adapter.
+TEST(HotspotIsExternalSwitch, TheHyperVSwitchAdapterIs) {
+  EXPECT_TRUE(IsExternalSwitch(Adapter(
+      L"vEthernet (LAN)", L"Hyper-V Virtual Ethernet Adapter #2", kEthernet)));
+  EXPECT_FALSE(IsExternalSwitch(Adapter(
+      L"vEthernet (LAN)", L"Hyper-V Virtual Ethernet Adapter", kEthernet,
+      false)));
+  EXPECT_FALSE(IsExternalSwitch(Adapter(
+      L"Ethernet", L"Microsoft Hyper-V Network Adapter", kEthernet)));
+  EXPECT_FALSE(IsExternalSwitch(
+      Adapter(L"x", L"VMware Virtual Ethernet", kEthernet)));
+}
+
+TEST(HotspotLacksWifi, AComputerWithOnlyACableDoes) {
+  EXPECT_TRUE(LacksWifi(
+      {Adapter(L"Ethernet", L"Realtek PCIe GbE Family Controller", kEthernet),
+       Adapter(L"Loopback", L"Software Loopback Interface 1", 24)}));
+}
+
+TEST(HotspotLacksWifi, AWifiAdapterCountsEvenWhenItIsOff) {
+  EXPECT_FALSE(
+      LacksWifi({Adapter(L"Wi-Fi", L"Intel(R) Wi-Fi 6", kWifi, false)}));
+}
+
+TEST(HotspotLacksWifi, TheHotspotsOwnVirtualAdapterDoesNotCount) {
+  EXPECT_TRUE(LacksWifi({Adapter(
+      L"x", L"Microsoft Wi-Fi Direct Virtual Adapter", kWifi)}));
+}
+
+TEST(HotspotLacksWifi, AListThatCouldNotBeReadSaysNothing) {
+  EXPECT_FALSE(LacksWifi({}));
+}
+
 TEST(HotspotIsPhysical, OtherTypesDoNot) {
   EXPECT_FALSE(IsPhysical(Adapter(L"Loop", L"Software Loopback", 24)));
   EXPECT_FALSE(IsPhysical(Adapter(L"PPP", L"Dial-up", 23)));

@@ -21,6 +21,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace glitch_vpn_core::hotspot {
@@ -70,6 +71,19 @@ bool IsPhysical(const AdapterInfo& adapter) {
     if (description.find(soft) != std::wstring::npos) return false;
   }
   return true;
+}
+
+bool IsExternalSwitch(const AdapterInfo& adapter) {
+  return adapter.up && !IsTunnel(adapter) && adapter.type == kIfTypeEthernet &&
+         Lower(adapter.description).rfind(L"hyper-v virtual ethernet", 0) == 0;
+}
+
+bool LacksWifi(const std::vector<AdapterInfo>& adapters) {
+  return !adapters.empty() &&
+         std::none_of(adapters.begin(), adapters.end(), [](const auto& a) {
+           return a.type == kIfTypeWifi &&
+                  Lower(a.description).find(L"virtual") == std::wstring::npos;
+         });
 }
 
 bool IsValidSsid(const std::string& ssid) {
@@ -162,11 +176,14 @@ std::optional<bool> IsRunning(winop::NetworkOperatorTetheringManager& manager) {
 
 // === Adapters ===
 
-std::vector<AdapterInfo> ListAdapters() {
+// Only the adapters with an address bound to them, unless extra_flags asks for
+// more.
+std::vector<AdapterInfo> ListAdapters(ULONG extra_flags = 0) {
   ULONG size = 32 * 1024;
   std::vector<BYTE> buffer(size);
   const ULONG flags = GAA_FLAG_SKIP_UNICAST | GAA_FLAG_SKIP_ANYCAST |
-                      GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+                      GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER |
+                      extra_flags;
   auto* addresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buffer.data());
   ULONG rc = GetAdaptersAddresses(AF_UNSPEC, flags, nullptr, addresses, &size);
   if (rc == ERROR_BUFFER_OVERFLOW) {
@@ -195,6 +212,11 @@ std::vector<AdapterInfo> ListAdapters() {
   return out;
 }
 
+// A Wi-Fi adapter that a switch or a bridge holds has no address of its own.
+std::vector<AdapterInfo> ListAllAdapters() {
+  return ListAdapters(GAA_FLAG_INCLUDE_ALL_INTERFACES);
+}
+
 const AdapterInfo* FindAdapter(const std::vector<AdapterInfo>& adapters,
                                const winrt::guid& id) {
   const GUID wanted = id;
@@ -207,20 +229,24 @@ const AdapterInfo* FindAdapter(const std::vector<AdapterInfo>& adapters,
 std::optional<winnet::ConnectionProfile> PickPhysicalProfile() {
   const auto adapters = ListAdapters();
   std::optional<winnet::ConnectionProfile> best;
-  uint32_t best_metric = 0;
+  // A physical adapter comes before a switch's, then the lower metric.
+  std::pair<bool, uint32_t> best_rank;
   for (const auto& profile : winnet::NetworkInformation::GetConnectionProfiles()) {
     try {
       const auto adapter = profile.NetworkAdapter();
       if (!adapter) continue;
       const auto* info = FindAdapter(adapters, adapter.NetworkAdapterId());
-      if (!info || !detail::IsPhysical(*info)) continue;
+      if (!info) continue;
+      const bool physical = detail::IsPhysical(*info);
+      if (!physical && !detail::IsExternalSwitch(*info)) continue;
       if (profile.GetNetworkConnectivityLevel() !=
           winnet::NetworkConnectivityLevel::InternetAccess) {
         continue;
       }
-      if (!best || info->metric < best_metric) {
+      const std::pair<bool, uint32_t> rank{!physical, info->metric};
+      if (!best || rank < best_rank) {
         best = profile;
-        best_metric = info->metric;
+        best_rank = rank;
       }
     } catch (const winrt::hresult_error&) {
       // A profile without an adapter is skipped.
@@ -430,6 +456,11 @@ EncodableValue Capability() {
   MtaScope com;
   EncodableMap out;
   try {
+    if (detail::LacksWifi(ListAllAdapters())) {
+      out[EncodableValue("supported")] = EncodableValue(false);
+      out[EncodableValue("reason")] = EncodableValue("noAdapter");
+      return EncodableValue(out);
+    }
     const auto profile = PickPhysicalProfile();
     if (!profile) {
       out[EncodableValue("supported")] = EncodableValue(false);
@@ -468,6 +499,9 @@ EncodableValue Start(const std::string& ssid, const std::string& passphrase,
   std::lock_guard<std::mutex> lock(TetheringMutex());
   MtaScope com;
   try {
+    if (detail::LacksWifi(ListAllAdapters())) {
+      return Failure("unsupported", "noAdapter");
+    }
     const auto profile = PickPhysicalProfile();
     if (!profile) {
       return Failure("noConnection",

@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 // The parts of the hotspot that need no WinRT, so a unit test can reach them.
 namespace glitch_vpn_core::hotspot::detail {
@@ -28,6 +29,15 @@ bool IsTunnel(const AdapterInfo& adapter);
 // tunnel, Hyper-V and WSL switches, VM and VPN adapters, the hotspot's own
 // Wi-Fi Direct adapter) are not.
 bool IsPhysical(const AdapterInfo& adapter);
+
+// The adapter Windows puts in place of one that a Hyper-V switch took: with an
+// external switch the computer's internet arrives on it. An internal switch
+// has one too, which has no internet access.
+bool IsExternalSwitch(const AdapterInfo& adapter);
+
+// The computer has no Wi-Fi adapter, turned off or not. False for an empty
+// list, which is a list that could not be read.
+bool LacksWifi(const std::vector<AdapterInfo>& adapters);
 
 // 1 to 32 bytes.
 bool IsValidSsid(const std::string& ssid);
