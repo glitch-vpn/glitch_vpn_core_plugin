@@ -617,6 +617,12 @@ A refused run emits `PING_FAILED` with the core's reason and closes. An
 uncancelled run that finishes with missing indices also emits `PING_FAILED`.
 Omit `timeoutMs` for the core's 5000 ms timeout, and omit `concurrency`
 or pass `0` to let the core choose from available memory.
+Pass `checkCut: true` for a ping a person asked for: some networks let only the
+first 16 to 20 KB of a connection to a server through, and such a server then
+fails instead of showing a good latency. It costs some 30 KB more for each good
+server and 12 to 20 seconds for a cut one, by its distance. Only Google's
+`generate_204` pages, at `www.gstatic.com` (the default) and `www.google.com`,
+are asked this way; any other `probeUrl` measures the latency alone.
 
 `listInstalledApps` / `appIcons` / `pickExecutable` for building a
 split-tunneling picker; `setConnectionInspector` for a per-connection event

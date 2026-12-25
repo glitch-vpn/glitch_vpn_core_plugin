@@ -4500,12 +4500,20 @@ class GlitchVpnCore {
   /// emits a [PlatformException] with code `PING_FAILED`.
   /// [engine] pins the engine. With [timeoutMs] or [concurrency] omitted,
   /// the core uses a 5000 ms timeout or estimates concurrency from free memory.
+  /// With [checkCut] a server that answered is also asked for some 20 KB over
+  /// one connection, and fails when the network cuts its connections before
+  /// that. This costs some 30 KB more for each good server and 12 to 20 seconds
+  /// for a cut one, by its distance. Only `https://www.gstatic.com/generate_204`,
+  /// the default, and `https://www.google.com/generate_204` are asked this way:
+  /// with any other [probeUrl], or a core that does not know the option, the
+  /// latency alone is measured.
   static Stream<PingResult> measurePings(
     List<String> links, {
     String? probeUrl,
     VpnEngine? engine,
     int? timeoutMs,
     int? concurrency,
+    bool checkCut = false,
   }) {
     final requestedLinks = List<String>.of(links);
     late final StreamController<PingResult> controller;
@@ -4556,6 +4564,7 @@ class GlitchVpnCore {
                   'probeUrl': probeUrl,
                 'timeoutMs': ?timeoutMs,
                 'concurrency': ?concurrency,
+                if (checkCut) 'checkCut': true,
               }),
             );
             if (!_pingRuns.containsKey(runId)) return;

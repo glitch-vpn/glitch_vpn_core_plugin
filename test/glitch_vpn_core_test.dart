@@ -486,6 +486,7 @@ void main() {
         probeUrl: 'https://example.com/probe',
         timeoutMs: 123,
         concurrency: 0,
+        checkCut: true,
       ).drain<void>();
       await GlitchVpnCore.measurePings(['a']).drain<void>();
       expect(requests[0], {
@@ -499,6 +500,7 @@ void main() {
         'probeUrl': 'https://example.com/probe',
         'timeoutMs': 123,
         'concurrency': 0,
+        'checkCut': true,
       });
       expect(requests[1], {
         'links': ['a'],
