@@ -4679,6 +4679,13 @@ class GlitchVpnCore {
   /// server shows as a closed connection after the SOCKS reply. With [engine],
   /// the link is carried on that engine alone.
   ///
+  /// While the Windows traffic block is on and kept and there is no session, the
+  /// service carries the relay past the block where
+  /// [TrafficBlockEvent.linkRelay] says that it can, and any later change of the
+  /// block or a start ends it. It refuses a link whose server is reached without
+  /// encryption, since the network would read what is asked for. Without such a
+  /// service the block refuses the relay's connections.
+  ///
   /// Throws [PlatformException] `LINK_RELAY_NOT_IN_BUILD` for a core without
   /// relays, and `LINK_RELAY_FAILED` with the core's reason (a link no engine
   /// carries, too many relays open) otherwise.

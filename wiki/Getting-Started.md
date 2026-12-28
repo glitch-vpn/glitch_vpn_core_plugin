@@ -606,6 +606,12 @@ dial. On xray an unreachable server shows as a closed connection after the SOCKS
 reply, and `timeoutMs` bounds a dial on mihomo only. Any other failure throws
 `LINK_RELAY_FAILED` with the core's reason.
 
+While the Windows [traffic block](Traffic-Block) is on and kept and there is no
+session, the service carries the relay past the block, if the last 601 had
+`linkRelay`. A change of the block or a start ends it: a relay kept for the next
+download is opened again after either. The service refuses a link whose server is
+reached without encryption (SOCKS5, plain HTTP, VLESS in the clear).
+
 ## What else is there
 
 `GlitchVpnCore.measurePings(links)` starts on listen and streams url-test

@@ -163,6 +163,20 @@ void main() {
   });
 
   group('TrafficBlockEvent.tryParse', () {
+    test(
+      'linkRelay is a service that carries relays, and only when it says so',
+      () {
+        for (final (json, carries) in [
+          ('{"on":true,"linkRelay":true}', true),
+          ('{"on":false,"linkRelay":true}', true),
+          ('{"on":true,"linkRelay":"true"}', false),
+          ('{"on":true}', false),
+        ]) {
+          expect(TrafficBlockEvent.tryParse(json)!.linkRelay, carries);
+        }
+      },
+    );
+
     test('every field', () {
       final event = TrafficBlockEvent.tryParse(
         '{"on":true,"localNetworks":false,"error":"bfe down",'
