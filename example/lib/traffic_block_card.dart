@@ -98,7 +98,8 @@ class _TrafficBlockCardState extends State<TrafficBlockCard> {
       '  error: ${event.error ?? ''}'
       '  awaitingKeep: ${event.awaitingKeep ?? ''}'
       '  trial: ${event.trial ?? ''}'
-      '  notKept: ${event.notKept}';
+      '  notKept: ${event.notKept}'
+      '  linkRelay: ${event.linkRelay}';
 
   @override
   Widget build(BuildContext context) {

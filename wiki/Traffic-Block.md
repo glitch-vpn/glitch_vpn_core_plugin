@@ -144,6 +144,8 @@ within about 12 seconds. `FetchPassReply` names it:
   when there is none. Zero and a value that is not a non-negative integer
   are absent.
 * `notKept` — a turn-on the service put back, on that one event.
+* `linkRelay` — the service opens [link relays](Getting-Started#a-download-through-one-server)
+  past the block. False from a service that cannot.
 
 The core sends 601 after every change, a repeat of the same state included,
 at service start, and again when a status port is registered, which

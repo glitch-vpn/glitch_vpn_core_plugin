@@ -53,8 +53,10 @@ enum TrafficBlockResult {
 /// there is none. It is an int: the core caps a trial at 2^53-1, so it
 /// fits. Zero and a value that is not a non-negative integer read as
 /// absent. [notKept] is a turn-on the service put back, on that one
-/// event. A missing field other than [on] takes the empty value; an unknown
-/// field is ignored. Null when [json] is not an object, or [on] is not a
+/// event. [linkRelay] is a service that opens `GlitchVpnCore.openLinkRelay`'s
+/// relays itself while the block is on and kept and there is no session; false
+/// from one that cannot. A missing field other than [on] takes the empty value;
+/// an unknown field is ignored. Null when [json] is not an object, or [on] is not a
 /// boolean.
 class TrafficBlockEvent {
   final bool on;
@@ -63,6 +65,7 @@ class TrafficBlockEvent {
   final int? awaitingKeep;
   final int? trial;
   final bool notKept;
+  final bool linkRelay;
 
   const TrafficBlockEvent({
     required this.on,
@@ -71,6 +74,7 @@ class TrafficBlockEvent {
     required this.awaitingKeep,
     required this.trial,
     required this.notKept,
+    this.linkRelay = false,
   });
 
   static TrafficBlockEvent? tryParse(String json) {
@@ -99,6 +103,7 @@ class TrafficBlockEvent {
         awaitingKeep: positive('awaitingKeep'),
         trial: positive('trial'),
         notKept: m['notKept'] == true,
+        linkRelay: m['linkRelay'] == true,
       );
     } catch (_) {
       return null;
