@@ -2,6 +2,32 @@ package com.glitch_vpn.core
 
 import android.os.Bundle
 
+internal data class NotificationCaption(val title: String, val content: String)
+
+internal fun NotificationTexts?.caption(
+    phase: SessionPhase,
+    switching: Boolean,
+    country: String,
+    neutralName: String?,
+    appLabel: () -> String,
+): NotificationCaption {
+    val switchingLine = this?.switching?.takeIf { switching }
+    val state = when (phase) {
+        SessionPhase.Idle -> ""
+        SessionPhase.Connecting -> switchingLine ?: this?.connecting.orEmpty()
+        SessionPhase.LinkLost -> switchingLine ?: this?.reconnecting.orEmpty()
+        SessionPhase.Disconnecting -> this?.disconnecting.orEmpty()
+        SessionPhase.Connected -> switchingLine ?: this?.connected.orEmpty()
+    }
+    val showCountry = phase == SessionPhase.Connected && switchingLine == null && country.isNotBlank()
+    val title = this?.title?.ifBlank { null }
+    // A proxy supplies its mode and address as the title and no connected text.
+    if (neutralName != null && (title == null || !this?.connected.isNullOrBlank())) {
+        return NotificationCaption(state.ifBlank { neutralName }, if (showCountry) country else "")
+    }
+    return NotificationCaption(title ?: appLabel(), if (showCountry) country else state)
+}
+
 /** The notification's words, in the app's language; see VpnNotificationTexts in Dart. */
 internal data class NotificationTexts(
     val title: String,
