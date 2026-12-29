@@ -142,11 +142,6 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
         )
     }
 
-    private fun filterInstalledPackages(packages: List<Any?>): List<String> {
-        val ctx = appContext ?: return emptyList()
-        return installedPackagesAmong(PackageManagerIndex(ctx.packageManager), packages)
-    }
-
     private fun loadAppLabels(packages: List<Any?>): Map<String, String> {
         val ctx = appContext ?: return emptyMap()
         return installedAppLabels(PackageManagerIndex(ctx.packageManager), ctx.packageName, packages)
@@ -552,11 +547,18 @@ class GlitchVpnCorePlugin : FlutterPlugin, MethodCallHandler, ActivityAware {
 
             "appsInstalled" -> {
                 val packages = call.argument<List<Any?>>("packages") ?: emptyList()
+                val ctx = appContext ?: run {
+                    result.error("NO_CONTEXT", "Application context missing", null)
+                    return
+                }
                 bgExecutor.execute {
                     val installed = try {
-                        filterInstalledPackages(packages)
+                        installedPackagesAmong(PackageManagerIndex(ctx.packageManager), packages)
                     } catch (_: Throwable) {
-                        emptyList()
+                        mainHandler.post {
+                            result.error("APPS_INSTALLED", "Could not check installed packages", null)
+                        }
+                        return@execute
                     }
                     mainHandler.post { result.success(installed) }
                 }

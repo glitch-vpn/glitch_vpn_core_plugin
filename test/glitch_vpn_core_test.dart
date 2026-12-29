@@ -886,6 +886,50 @@ void main() {
     expect(blocked!.blocked, isTrue);
   });
 
+  group('appsInstalled on Android', () {
+    const channel = MethodChannel('glitch_vpn_core');
+    const names = ['com.example.app', 'com.example.other'];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+
+    setUp(() => GlitchVpnCore.debugAndroid = true);
+    tearDown(() {
+      GlitchVpnCore.debugAndroid = false;
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+
+    test('reports a failed lookup to the caller', () async {
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'appsInstalled');
+        expect(call.arguments, {'packages': names});
+        throw PlatformException(code: 'APPS_INSTALLED');
+      });
+      await expectLater(
+        GlitchVpnCore.instance.appsInstalled(names),
+        throwsA(
+          isA<PlatformException>().having(
+            (e) => e.code,
+            'code',
+            'APPS_INSTALLED',
+          ),
+        ),
+      );
+    });
+
+    test('only an explicit empty list means none are installed', () async {
+      List<String>? reply;
+      messenger.setMockMethodCallHandler(channel, (call) async => reply);
+      await expectLater(
+        GlitchVpnCore.instance.appsInstalled(names),
+        throwsA(isA<PlatformException>()),
+      );
+      reply = [];
+      expect(await GlitchVpnCore.instance.appsInstalled(names), isEmpty);
+      reply = [names.first];
+      expect(await GlitchVpnCore.instance.appsInstalled(names), {names.first});
+    });
+  });
+
   test(
     'appsInstalled answers an empty set without asking the platform off Android',
     () async {
