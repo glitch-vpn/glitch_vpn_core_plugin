@@ -208,6 +208,19 @@ class GlitchVpnService : VpnService() {
         @Volatile var inForeground: Boolean = false
             private set
 
+        private var neutralSessionName: String? = null
+
+        /**
+         * Call on the main thread at process start and whenever the launcher identity changes.
+         * A name puts the state in the notification title now and names the next tunnel.
+         * Null restores the title supplied by the app.
+         */
+        fun setNeutralSessionName(name: String?) {
+            if (neutralSessionName == name) return
+            neutralSessionName = name
+            if (inForeground) instance?.refreshNotification(renameChannel = true)
+        }
+
         internal fun armSessionGuard(
             swapId: String,
             addresses: List<String>?,
@@ -708,7 +721,6 @@ class GlitchVpnService : VpnService() {
         publishPhase()
     }
 
-    // Before the app has sent its texts, the app's own label stands in.
     private fun appLabel(): String = applicationInfo.loadLabel(packageManager).toString()
 
     // Creating an existing channel again renames it, so a change of language
@@ -716,7 +728,7 @@ class GlitchVpnService : VpnService() {
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val name = texts?.channel?.ifBlank { null } ?: appLabel()
+        val name = texts?.channel?.ifBlank { null } ?: neutralSessionName ?: appLabel()
         nm.createNotificationChannel(
             NotificationChannel(NOTIF_CHANNEL_ID, name, NotificationManager.IMPORTANCE_LOW)
         )
@@ -806,21 +818,15 @@ class GlitchVpnService : VpnService() {
 
     private fun buildNotification(phase: SessionPhase = Companion.phase): Notification {
         val words = texts
-        val switchingLine = words?.switching?.takeIf { switching }
+        val caption = words.caption(phase, switching, countryLine, neutralSessionName, ::appLabel)
         val lines = mutableListOf<String>()
-        val contentText = when (phase) {
-            SessionPhase.Idle -> ""
-            SessionPhase.Connecting -> switchingLine ?: words?.connecting.orEmpty()
-            SessionPhase.LinkLost -> switchingLine ?: words?.reconnecting.orEmpty()
-            SessionPhase.Disconnecting -> words?.disconnecting.orEmpty()
-            SessionPhase.Connected -> {
-                val heading = switchingLine ?: countryLine
-                if (heading.isNotBlank()) lines.add(heading)
-                if (statsLine.isNotBlank()) lines.add(statsLine)
-                if (connectedSinceMs > 0) {
-                    lines.add(formatDuration(System.currentTimeMillis() - connectedSinceMs))
-                }
-                heading.ifBlank { words?.connected.orEmpty() }
+        if (phase == SessionPhase.Connected) {
+            if (caption.content.isNotBlank() && caption.content != words?.connected) {
+                lines.add(caption.content)
+            }
+            if (statsLine.isNotBlank()) lines.add(statsLine)
+            if (connectedSinceMs > 0) {
+                lines.add(formatDuration(System.currentTimeMillis() - connectedSinceMs))
             }
         }
         val bigText = lines.joinToString("\n")
@@ -845,8 +851,8 @@ class GlitchVpnService : VpnService() {
         }
 
         val builder = NotificationCompat.Builder(this, NOTIF_CHANNEL_ID)
-            .setContentTitle(words?.title?.ifBlank { null } ?: appLabel())
-            .setContentText(contentText)
+            .setContentTitle(caption.title)
+            .setContentText(caption.content)
             .setSmallIcon(android.R.drawable.ic_lock_lock)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setPriority(NotificationCompat.PRIORITY_LOW)
@@ -945,8 +951,9 @@ class GlitchVpnService : VpnService() {
         mainHandler.postDelayed(runnable, interval())
     }
 
-    private fun refreshNotification() {
+    private fun refreshNotification(renameChannel: Boolean = false) {
         try {
+            if (renameChannel) createNotificationChannel()
             val nm = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             nm.notify(NOTIF_ID, buildNotification())
         } catch (t: Throwable) {
@@ -1104,7 +1111,7 @@ class GlitchVpnService : VpnService() {
     private fun builderFor(wanted: TunnelInterface): Builder {
         val builder = Builder()
         // The system's VPN settings show the session name.
-        builder.setSession(texts?.title?.ifBlank { null } ?: appLabel())
+        builder.setSession(neutralSessionName ?: texts?.title?.ifBlank { null } ?: appLabel())
         builder.setMtu(wanted.mtu)
 
         for (server in wanted.dnsServers) {

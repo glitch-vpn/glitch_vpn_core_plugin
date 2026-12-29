@@ -355,6 +355,17 @@ Ask for notification permission with `requestNotificationPermission`. Pass
 the app's title, other texts and traffic units to
 `connect(notification: VpnNotificationTexts(...))`.
 
+If the launcher can hide the app name, call
+`GlitchVpnService.setNeutralSessionName("VPN")` on Android's main thread
+from `Application.onCreate` and when changing the launcher identity.
+The notification uses the tunnel state immediately. Pass `null` to restore
+the usual title. In VPN settings, the session keeps its name while the
+interface stays open, even across changes of server, engine or rules.
+The new name takes effect when Android opens the next tunnel. Disconnect
+followed by Connect always opens a new tunnel.
+Android still displays the installed app label. Use unbranded channel and
+action text.
+
 When a process dies with a tunnel or proxy up, Android normally restarts the
 service about a second later with the reason `restart`. Android can drop this
 start when it binds the app's quick settings tile first. On Android 11 and
