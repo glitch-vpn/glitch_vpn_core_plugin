@@ -267,9 +267,15 @@ class _CoreTestPageState extends State<CoreTestPage> {
         .split(RegExp(r'[\s,]+'))
         .where((name) => name.isNotEmpty)
         .toList();
-    final installed = await GlitchVpnCore.instance.appsInstalled(names);
+    String result;
+    try {
+      final installed = await GlitchVpnCore.instance.appsInstalled(names);
+      result = 'installed: ${installed.toList()}';
+    } on PlatformException catch (e) {
+      result = '${e.code}: ${e.message ?? ''}';
+    }
     if (!mounted) return;
-    setState(() => _packageProbeResult = 'installed: ${installed.toList()}');
+    setState(() => _packageProbeResult = result);
   }
 
   Future<void> _listApps({required bool launchableOnly}) async {

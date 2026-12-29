@@ -60,7 +60,11 @@ internal fun installedAppLabels(
     val labels = LinkedHashMap<String, String>()
     for (name in packages.filterIsInstance<String>().distinct()) {
         if (!isPackageName(name)) continue
-        val app = apps.application(name) ?: continue
+        val app = try {
+            apps.application(name)
+        } catch (_: Throwable) {
+            continue
+        } ?: continue
         if (!isListed(app.packageName, app.system, app.enabled, emptySet(), false, ownPackage)) continue
         labels[name] = app.label()
     }
@@ -71,7 +75,7 @@ internal interface InstalledAppIndex {
     fun launchablePackages(): Set<String>
     fun installedApplications(): List<InstalledApp>
 
-    /** The one package, or null when it is not installed. */
+    /** Null only when the package was not found. Other lookup failures propagate. */
     fun application(packageName: String): InstalledApp?
 }
 
@@ -100,8 +104,8 @@ internal class PackageManagerIndex(
         packageManager.getInstalledApplications(0).mapNotNull { it.asInstalledApp(packageManager) }
 
     override fun application(packageName: String): InstalledApp? = try {
-        packageManager.getApplicationInfo(packageName, 0).asInstalledApp(packageManager)
-    } catch (_: Throwable) {
+        checkNotNull(packageManager.getApplicationInfo(packageName, 0).asInstalledApp(packageManager))
+    } catch (_: PackageManager.NameNotFoundException) {
         null
     }
 }

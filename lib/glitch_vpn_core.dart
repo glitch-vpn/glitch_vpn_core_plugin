@@ -4889,13 +4889,22 @@ class GlitchVpnCore {
   /// The subset of [packageNames] installed on this device, system apps
   /// included, without loading any label. Names that are not well-formed
   /// package names are dropped without asking the system. Empty off Android.
+  ///
+  /// Packages Android reports missing are omitted. If Android cannot check
+  /// even one valid name, the whole call throws a [PlatformException].
   Future<Set<String>> appsInstalled(List<String> packageNames) async {
     final names = packageNames.where(isAndroidPackageName).toList();
-    if (!Platform.isAndroid || names.isEmpty) return const <String>{};
-    final res = await _ch.invokeMethod<List<dynamic>>('appsInstalled', {
+    if (!_isAndroid || names.isEmpty) return const <String>{};
+    final installed = await _ch.invokeListMethod<String>('appsInstalled', {
       'packages': names,
     });
-    return {for (final pkg in res ?? const []) pkg.toString()};
+    if (installed == null) {
+      throw PlatformException(
+        code: 'APPS_INSTALLED',
+        message: 'No package list returned',
+      );
+    }
+    return installed.toSet();
   }
 
   /// The labels of [packageNames] as `{package: label}`, reading only those

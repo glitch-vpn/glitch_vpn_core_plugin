@@ -1,7 +1,11 @@
 package com.glitch_vpn.core
 
+import android.content.pm.ApplicationInfo
+import android.content.pm.PackageManager
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import org.mockito.Mockito
 
 internal class InstalledAppsListingTest {
     private val own = "app.example.own"
@@ -97,6 +101,30 @@ internal class InstalledAppsListingTest {
             listOf("com.google.android.apps.maps", "com.missing.app", "com.android.chrome"),
             index.lookups,
         )
+    }
+
+    @Test
+    fun aMissingPackageCanLeaveTheInstalledSetEmpty() {
+        val manager = Mockito.mock(PackageManager::class.java)
+        val missing = "com.example.missing"
+        Mockito.`when`(manager.getApplicationInfo(missing, 0))
+            .thenThrow(PackageManager.NameNotFoundException())
+
+        assertEquals(emptyList(), installedPackagesAmong(PackageManagerIndex(manager), listOf(missing)))
+    }
+
+    @Test
+    fun oneFailedLookupFailsTheQueryButLeavesOtherLabelsAvailable() {
+        val manager = Mockito.mock(PackageManager::class.java)
+        val info = ApplicationInfo().apply { packageName = "com.example.app" }
+        Mockito.`when`(manager.getApplicationInfo(info.packageName, 0)).thenReturn(info)
+        Mockito.`when`(manager.getApplicationLabel(info)).thenReturn("Example")
+        Mockito.`when`(manager.getApplicationInfo("com.example.other", 0)).thenThrow(SecurityException())
+        val index = PackageManagerIndex(manager)
+        val names = listOf(info.packageName, "com.example.other")
+
+        assertFailsWith<SecurityException> { installedPackagesAmong(index, names) }
+        assertEquals(mapOf(info.packageName to "Example"), installedAppLabels(index, own, names.reversed()))
     }
 
     @Test
