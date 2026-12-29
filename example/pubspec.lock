@@ -120,7 +120,7 @@ packages:
       path: ".."
       relative: true
     source: path
-    version: "0.2.61"
+    version: "0.2.62"
   integration_test:
     dependency: "direct dev"
     description: flutter
